@@ -1,124 +1,159 @@
 # esp32-actuator-cycler
 
-ESP32 sketch that drives two groups of 12 V linear actuators (VEVOR OK648) through relays, cycling each group up and down endlessly. The built-in OLED shows the state of both groups.
+ESP32-sketch voor de praalwagen van **C.V. De Gabbepappers**. Hij stuurt twee groepen 12 V lineaire actuatoren (VEVOR OK648) via relais aan en laat elke groep eindeloos op en neer gaan. Het ingebouwde OLED-scherm toont de stand van beide groepen, en met je telefoon kun je elke groep aan- of uitzetten.
 
-- **Group A:** 2x 150 mm, wired in parallel
-- **Group B:** 2x 300 mm, wired in parallel
+- **Groep A:** 2x 150 mm, parallel aangesloten
+- **Groep B:** 2x 300 mm, parallel aangesloten
 
-Each group runs its own loop: UP, break, DOWN, break, repeat.
+Elke groep heeft een eigen cyclus: OMHOOG, pauze, OMLAAG, pauze, opnieuw.
 
-## Features
+## Functies
 
-- Two independent groups, each with its own move time and break
-- Both actuators in a group move together and re-sync at the end stop on every move
-- Group B starts 1 s after group A, so the start-up current of all four actuators doesn't hit the supply at once
-- OLED status (SSD1306, 128x64):
-  - top band (yellow): cycle count per group (`Cycles A:12 B:3`)
-  - blue area: one row per group with UP / DOWN / REST, an arrow, the seconds left, and a progress bar
-- All relays are off at boot
+- Twee onafhankelijke groepen, elk met een eigen bewegingstijd en pauze
+- Beide actuatoren in een groep bewegen samen en komen bij elke beweging weer gelijk tegen de eindstop
+- Groep B start 1 s na groep A, zodat niet alle vier de actuatoren tegelijk hun startstroom trekken
+- **Bediening met de telefoon via wifi** (zie hieronder): per groep aan/uit, "Alles aan" en een noodstop
+- OLED-scherm (SSD1306, 128x64):
+  - gele band: aantal cycli per groep (`A:12 B:3`) en het aantal verbonden telefoons (`WiFi 1`)
+  - blauwe deel: per groep een regel met OMHOOG / OMLAAG / PAUZE / UIT, een pijltje, de resterende seconden en een voortgangsbalk
+- Alle relais staan uit bij het opstarten
+
+## Bediening met de telefoon
+
+De ESP32 maakt zijn eigen wifi-netwerk. Er is geen internet of router nodig, dus het werkt ook gewoon op straat.
+
+1. Zet de wagen aan.
+2. Verbind je telefoon met het wifi-netwerk **Gabbepappers-Wagen** (wachtwoord: `gabbepap`).
+3. Open in de browser **http://192.168.4.1**.
+
+Op de pagina zie je per groep de stand, een voortgangsbalk en het aantal cycli, en kun je:
+
+| Knop | Wat er gebeurt |
+|------|----------------|
+| Groep aan/uit | Uitzetten maakt de huidige beweging eerst af en stopt dan. Weer aanzetten gaat verder met de volgende beweging. |
+| Alles aan | Zet beide groepen aan. |
+| NOODSTOP | Zet alle relais meteen uit, midden in een beweging. Na het weer aanzetten gaat elke groep eerst OMLAAG, zodat de actuatoren weer gelijk lopen. |
+
+Goed om te weten:
+
+- Je telefoon kan melden dat het netwerk "geen internet" heeft. Kies dan om toch verbonden te blijven.
+- Het bereik is ongeveer 10-30 m, minder door mensen en metaal heen.
+- Valt de telefoon weg, dan gaat de wagen gewoon door met wat hij aan het doen was.
+- Bij het aanzetten van de wagen starten beide groepen vanzelf (`START_AAN = true`). Zet dit op `false` als ze moeten wachten tot je ze met de telefoon aanzet.
+- **Verander het wachtwoord** in `WIFI_WACHTWOORD` voor de optocht. Deze repository is openbaar, dus iedereen kan het standaardwachtwoord lezen.
 
 ## Hardware
 
-| Part | Notes |
-|------|-------|
-| ESP32 with built-in 0.96" OLED (Ideaspark) | SDA = GPIO 21, SCL = GPIO 22, address 0x3C |
-| 2x VEVOR OK648 150 mm | group A, 12 V DC, wired in parallel |
-| 2x VEVOR OK648 300 mm | group B, 12 V DC, wired in parallel |
-| 4x 5 V single-channel relay module (30 A) | one UP and one DOWN relay per group |
-| LM2596 or MP1584 buck converter | 12 V to 5 V for the ESP32 and relay coils |
-| 12 V supply | must handle all four actuators, with a fuse or breaker |
+| Onderdeel | Opmerkingen |
+|-----------|-------------|
+| ESP32 met ingebouwd 0,96" OLED (Ideaspark) | SDA = GPIO 21, SCL = GPIO 22, adres 0x3C |
+| 2x VEVOR OK648 150 mm | groep A, 12 V DC, parallel |
+| 2x VEVOR OK648 300 mm | groep B, 12 V DC, parallel |
+| 4x 5 V relaismodule, 1 kanaal (30 A) | per groep een OMHOOG- en een OMLAAG-relais |
+| LM2596 of MP1584 step-down converter | 12 V naar 5 V voor de ESP32 en de relaisspoelen |
+| 12 V voeding | moet alle vier de actuatoren aankunnen, met zekering of beveiliging |
 
-## Relay pins
+## Relaispinnen
 
-| Relay | Group | Function | ESP32 pin | COM goes to |
-|-------|-------|----------|-----------|-------------|
-| Relay 1 | A (150 mm) | UP | **GPIO 32** | both 150 mm **red** wires |
-| Relay 2 | A (150 mm) | DOWN | **GPIO 33** | both 150 mm **black** wires |
-| Relay 3 | B (300 mm) | UP | **GPIO 25** | both 300 mm **red** wires |
-| Relay 4 | B (300 mm) | DOWN | **GPIO 26** | both 300 mm **black** wires |
+| Relais | Groep | Functie | ESP32-pin | COM gaat naar |
+|--------|-------|---------|-----------|---------------|
+| Relais 1 | A (150 mm) | OMHOOG | **GPIO 32** | beide **rode** draden van de 150 mm |
+| Relais 2 | A (150 mm) | OMLAAG | **GPIO 33** | beide **zwarte** draden van de 150 mm |
+| Relais 3 | B (300 mm) | OMHOOG | **GPIO 25** | beide **rode** draden van de 300 mm |
+| Relais 4 | B (300 mm) | OMLAAG | **GPIO 26** | beide **zwarte** draden van de 300 mm |
 
-All four relays: **NO** to 12 V +, **NC** to 12 V -, trigger jumper on **L**.
+Alle vier de relais: **NO** naar 12 V +, **NC** naar 12 V -, triggerjumper op **L**.
 
-## Wiring
+## Aansluiten
 
-**Control side (5 V from the buck converter)**
+**Stuurkant (5 V uit de step-down converter)**
 
-- 12 V source + and - to the converter input (IN+ and IN-)
-- Converter OUT+ to ESP32 `VIN` and all four relays' `DC+`
-- Converter OUT- to ESP32 `GND` and all four relays' `DC-`
-- Each relay's `IN` to its ESP32 pin from the table above
+- 12 V + en - naar de ingang van de converter (IN+ en IN-)
+- Converter OUT+ naar ESP32 `VIN` en `DC+` van alle vier de relais
+- Converter OUT- naar ESP32 `GND` en `DC-` van alle vier de relais
+- `IN` van elk relais naar zijn ESP32-pin uit de tabel hierboven
 
-The buck converter does not isolate input from output, so the 12 V and 5 V grounds are already shared.
+De converter scheidt ingang en uitgang niet, dus de massa van 12 V en 5 V is al met elkaar verbonden.
 
-### 12 V power side (actuators)
+### 12 V-kant (actuatoren)
 
-The actuators get 12 V straight from the source through the relay contacts, never through the buck converter. Each relay module has three contact terminals: **COM**, **NO** (normally open) and **NC** (normally closed). Each group uses two relays to reverse the polarity, wired the same way:
+De actuatoren krijgen 12 V rechtstreeks van de voeding via de relaiscontacten, nooit via de converter. Elk relaismodule heeft drie contacten: **COM**, **NO** (normaal open) en **NC** (normaal gesloten). Per groep keren twee relais de polariteit om, op dezelfde manier aangesloten:
 
-| Relay | COM | NO | NC |
-|-------|-----|----|----|
-| UP relay (1 or 3) | the group's **red** wires | 12 V + | 12 V - |
-| DOWN relay (2 or 4) | the group's **black** wires | 12 V + | 12 V - |
+| Relais | COM | NO | NC |
+|--------|-----|----|----|
+| OMHOOG-relais (1 of 3) | **rode** draden van de groep | 12 V + | 12 V - |
+| OMLAAG-relais (2 of 4) | **zwarte** draden van de groep | 12 V + | 12 V - |
 
-How it works (per group):
+Zo werkt het (per groep):
 
-- Both relays off: both actuator wires sit on 12 V -, so the actuators are stopped.
-- UP relay on: red = 12 V +, black = 12 V -, so the actuators extend.
-- DOWN relay on: black = 12 V +, red = 12 V -, so the actuators retract.
-- The sketch never switches both relays of a group on at once. With this wiring both on would put 12 V + on both wires (no voltage across the actuators, so they would just stop), and the break between moves keeps both relays off anyway.
+- Beide relais uit: beide draden op 12 V -, de actuatoren staan stil.
+- OMHOOG-relais aan: rood = 12 V +, zwart = 12 V -, de actuatoren schuiven uit.
+- OMLAAG-relais aan: zwart = 12 V +, rood = 12 V -, de actuatoren schuiven in.
+- De sketch zet nooit beide relais van een groep tegelijk aan. Met deze bedrading zou dat 12 V + op beide draden zetten (geen spanning over de actuator, die staat dan gewoon stil), en de pauze tussen bewegingen houdt beide relais toch al uit.
 
-Steps:
+Stappen:
 
-1. Power everything off before wiring.
-2. Per group, join the two red wires into one connection and the two black wires into another (the actuators run in parallel). Use a terminal block or a good crimp or solder joint. Don't mix the 150 mm and 300 mm wires.
-3. Red to the group's UP relay COM, black to the group's DOWN relay COM.
-4. Make a 12 V + wire with a fuse and connect it to NO on all four relays.
-5. Make a 12 V - wire and connect it to NC on all four relays.
-6. Use thick wire (at least 1.5 mm2, solid core is fine) for everything on the 12 V side. The converter's small terminals only carry the thin input wires.
-7. Check the wiring against the tables before switching on the 12 V. First test with the ESP32 relay signals running and the actuators disconnected, then connect the actuators.
+1. Zet alles uit voordat je gaat bedraden.
+2. Verbind per groep de twee rode draden tot één aansluiting en de twee zwarte draden tot een andere (de actuatoren staan parallel). Gebruik een kroonsteen/klemstrook of een goede krimp- of soldeerverbinding. Haal de draden van 150 mm en 300 mm niet door elkaar.
+3. Rood naar COM van het OMHOOG-relais van de groep, zwart naar COM van het OMLAAG-relais.
+4. Maak een 12 V +-draad met zekering en sluit die aan op NO van alle vier de relais.
+5. Maak een 12 V --draad en sluit die aan op NC van alle vier de relais.
+6. Gebruik dikke draad (minstens 1,5 mm², massief mag) voor alles aan de 12 V-kant. Op de kleine klemmen van de converter komen alleen de dunne ingangsdraden.
+7. Controleer de bedrading met de tabellen voordat je 12 V aanzet. Test eerst met de ESP32 aan en de actuatoren los, sluit daarna de actuatoren aan.
 
-If a group moves the wrong way, swap its red and black wires on its two COM terminals.
+Beweegt een groep de verkeerde kant op, wissel dan de rode en zwarte draden op de twee COM-klemmen van die groep om.
 
-### Relay trigger jumper
+### Triggerjumper van de relais
 
-The relay modules have an H/L trigger jumper. With the jumper on **H**, the 3.3 V ESP32 signal did not switch the relay reliably. Set it to **L** on all four modules. The sketch pulls the pin LOW to turn a relay on and releases it (input) to turn it off, so 3.3 V never has to hold a 5 V module off.
+De relaismodules hebben een H/L-jumper. Op **H** schakelde het 3,3 V-signaal van de ESP32 het relais niet betrouwbaar. Zet hem op **L** bij alle vier de modules. De sketch trekt de pin LAAG om een relais aan te zetten en laat hem los (input) om het uit te zetten, zodat 3,3 V nooit een 5 V-module uit hoeft te houden.
 
 ## Software
 
-1. Install the ESP32 board package (Espressif) in the Arduino IDE.
-2. Install the libraries **Adafruit SSD1306** and **Adafruit GFX Library**.
-3. Open `actuator_cycle/actuator_cycle.ino`, select your ESP32 board and port, and upload.
+1. Installeer het ESP32-boardpakket (Espressif) in de Arduino IDE.
+2. Installeer de bibliotheken **Adafruit SSD1306** en **Adafruit GFX Library**.
+3. Open `actuator_cycle/actuator_cycle.ino` (met `page.h` en `logo.h` in dezelfde map), kies je ESP32-board en poort, en upload.
 
-### Settings
+De sketch met wifi gebruikt ongeveer 75 % van het flashgeheugen. Is dat ooit te weinig, kies dan **Tools > Partition Scheme > Huge APP (3MB No OTA)**.
 
-Each group is one line in the `groups[]` table near the top of the sketch:
+### Instellingen
+
+Bovenaan de sketch:
+
+| Instelling | Betekenis |
+|------------|-----------|
+| `WIFI_NAAM`, `WIFI_WACHTWOORD` | naam en wachtwoord (minstens 8 tekens) van het wifi-netwerk |
+| `START_AAN` | `true` = groepen starten vanzelf bij het aanzetten, `false` = wachten op de telefoon |
+
+Elke groep is één regel in de tabel `groups[]`:
 
 ```cpp
-//  name    up  down  move   rest  start delay
-{ "150mm", 32, 33,   13000, 1000, 0    },
-{ "300mm", 25, 26,   62000, 1000, 1000 },
+// naam    omhoog omlaag beweging pauze startvertraging
+{ "150mm", 32,    33,    13000,   1000, 0    },
+{ "300mm", 25,    26,    62000,   1000, 1000 },
 ```
 
-| Field | Meaning |
-|-------|---------|
-| up, down | relay signal pins |
-| move | time per move in ms: full stroke plus about 2 s, so both actuators reach their end stop |
-| rest | break after each move in ms (keep at least 200) |
-| start delay | wait before the first move in ms |
+| Veld | Betekenis |
+|------|-----------|
+| omhoog, omlaag | pinnen naar de relais |
+| beweging | tijd per beweging in ms: volledige slag plus ongeveer 2 s, zodat beide actuatoren hun eindstop halen |
+| pauze | pauze na elke beweging in ms (minstens 200) |
+| startvertraging | wachttijd voor de eerste beweging in ms |
 
-Move times from the datasheet:
+Bewegingstijden volgens de datasheet:
 
-| Actuator | Speed | Full stroke | `move` |
-|----------|-------|-------------|--------|
+| Actuator | Snelheid | Volledige slag | `beweging` |
+|----------|----------|----------------|------------|
 | 150 mm | 14 mm/s | ~11 s | 13000 |
 | 300 mm (1000 N) | 14 mm/s | ~22 s | 24000 |
 | 300 mm (1500 N) | 5 mm/s | 60 s | 62000 |
 
-The 300 mm group is set to 62000 so it works with either version. Time a real full stroke and lower it if yours is the fast one.
+De 300 mm-groep staat op 62000 zodat het met beide versies werkt. Meet een echte volledige slag en verlaag hem als je de snelle versie hebt.
 
-The OK648 is rated for a 25 % duty cycle. With a short break the actuators run most of the time, so check their temperature during long runs and raise `rest` if they get too hot to hold.
+De OK648 is gemaakt voor een inschakelduur van 25 %. Met een korte pauze draaien de actuatoren het grootste deel van de tijd, dus voel tijdens lange ritten aan hun temperatuur en maak de pauze langer als ze te heet worden om vast te houden.
 
-## Safety
+## Veiligheid
 
-- Fuse the 12 V line
-- Check the current draw of all four actuators together against your supply's rating
-- Test with the actuators disconnected before the first real run
+- Zeker de 12 V-lijn af
+- Controleer de stroom van alle vier de actuatoren samen tegen wat je voeding aankan
+- Test met de actuatoren los voordat je ze voor het eerst echt laat draaien
+- De NOODSTOP op de telefoon is handig, maar zorg ook voor een schakelaar in de 12 V-lijn die je met de hand kunt bereiken

@@ -1,60 +1,82 @@
-// Two groups of VEVOR OK648 linear actuators, each group moving together in an
-// endless in/out cycle:
-//   group A: 2x 150 mm (relays on GPIO 32 / 33)
-//   group B: 2x 300 mm (relays on GPIO 25 / 26)
-// Shows the state, time left and a progress bar per group on the built-in OLED.
+// Twee groepen VEVOR OK648 lineaire actuatoren. Elke groep beweegt samen in een
+// eindeloze in/uit-cyclus:
+//   groep A: 2x 150 mm (relais op GPIO 32 / 33)
+//   groep B: 2x 300 mm (relais op GPIO 25 / 26)
+// Het ingebouwde OLED-scherm toont per groep de stand, de resterende tijd en een voortgangsbalk.
 //
-// Libraries (Arduino IDE > Library Manager): "Adafruit SSD1306" + "Adafruit GFX Library"
+// Bediening met de telefoon: de ESP32 maakt een eigen wifi-netwerk. Verbind daarmee
+// en open http://192.168.4.1 om elke groep aan/uit te zetten of alles te stoppen.
+//
+// Bibliotheken (Arduino IDE > Library Manager): "Adafruit SSD1306" + "Adafruit GFX Library"
+// WiFi en WebServer zitten in het ESP32-boardpakket.
 
 #include <Wire.h>
+#include <WiFi.h>
+#include <WebServer.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
+#include "page.h"
+#include "logo.h"
 
-// Board: Ideaspark ESP32 with 0.96" OLED (SSD1306, I2C address 0x3C)
+// Board: Ideaspark ESP32 met 0,96" OLED (SSD1306, I2C-adres 0x3C)
 #define OLED_SDA 21
 #define OLED_SCL 22
 #define OLED_RST -1
 
-// ---------- SETTINGS ----------
-// Full stroke time = stroke / speed, plus ~2 s extra so both actuators in a
-// group always reach their internal end stop (keeps them in sync).
+// ---------- INSTELLINGEN ----------
+// Wifi-netwerk van de ESP32. Het wachtwoord moet minstens 8 tekens zijn.
+const char* WIFI_NAAM       = "Gabbepappers-Wagen";
+const char* WIFI_WACHTWOORD = "gabbepap";
+
+// true  = beide groepen starten bij het aanzetten (de wagen werkt ook zonder telefoon)
+// false = groepen wachten tot ze met de telefoon aangezet worden
+const bool START_AAN = true;
+
+// Bewegingstijd = volledige slag / snelheid, plus ~2 s extra zodat beide actuatoren
+// van een groep altijd hun eindstop halen (zo blijven ze gelijk lopen).
 //   150 mm @ 14 mm/s ~ 11 s -> 13 s
-//   300 mm @ 14 mm/s ~ 22 s -> 24 s   (1000 N version)
-//   300 mm @  5 mm/s = 60 s -> 62 s   (1500 N version)
-// Group B uses 62 s so it works for both 300 mm versions; time a real stroke
-// and lower it if yours is the fast one.
+//   300 mm @ 14 mm/s ~ 22 s -> 24 s   (1000 N-versie)
+//   300 mm @  5 mm/s = 60 s -> 62 s   (1500 N-versie)
+// Groep B staat op 62 s zodat het met beide 300 mm-versies werkt. Meet een echte
+// slag en verlaag het als je de snelle versie hebt.
 //
-// REST_MS is the break after every move (UP, break, DOWN, break).
-// Keep it at least 200 ms so a relay opens before the other one closes.
+// De pauze komt na elke beweging (OMHOOG, pauze, OMLAAG, pauze).
+// Houd die minstens 200 ms, zodat het ene relais open is voordat het andere sluit.
+
+enum State { STARTING, MOVING_UP, REST_AFTER_UP, MOVING_DOWN, REST_AFTER_DOWN, STOPPED };
 
 struct Group {
   const char*   name;
-  int           pinUp;     // relay IN -> red actuator wires
-  int           pinDown;   // relay IN -> black actuator wires
+  int           pinUp;     // relais IN -> rode draden van de actuatoren
+  int           pinDown;   // relais IN -> zwarte draden van de actuatoren
   unsigned long moveMs;
   unsigned long restMs;
-  unsigned long startDelayMs;  // wait before the first move
-  // runtime
+  unsigned long startDelayMs;  // wachttijd voor de eerste beweging
+  // tijdens het draaien
+  bool          enabled;
   int           state;
+  int           resumeMove;    // beweging waarmee hij weer begint na aanzetten
   unsigned long stateStart;
-  unsigned long cycles;
+  unsigned long cycles;        // aantal afgemaakte OMHOOG-bewegingen
 };
 
-enum State { STARTING, MOVING_UP, REST_AFTER_UP, MOVING_DOWN, REST_AFTER_DOWN };
-
 Group groups[] = {
-  // name    up  down  move   rest  start delay
-  { "150mm", 32, 33,   13000, 1000, 0    },
-  // Started 1 s later so both groups don't draw their start-up current at once
-  { "300mm", 25, 26,   62000, 1000, 1000 },
+  // naam    omhoog omlaag beweging pauze startvertraging
+  { "150mm", 32,    33,    13000,   1000, 0    },
+  // 1 s later starten, zodat niet alle actuatoren tegelijk hun startstroom trekken
+  { "300mm", 25,    26,    62000,   1000, 1000 },
 };
 const int GROUP_COUNT = sizeof(groups) / sizeof(groups[0]);
 
-Adafruit_SSD1306 display(128, 64, &Wire, OLED_RST);
+// Minimale tijd met beide relais uit voordat een gestopte groep weer start
+const unsigned long RELAY_GAP_MS = 200;
 
-// Relay jumper on "L" (low-level trigger): pulling IN to GND = relay on.
-// "Off" releases the pin (input / floating) instead of driving 3.3 V, because
-// 3.3 V is not high enough to fully switch off a module powered from 5 V.
+Adafruit_SSD1306 display(128, 64, &Wire, OLED_RST);
+WebServer server(80);
+
+// Relais-jumper op "L" (laag-actief): IN naar GND trekken = relais aan.
+// "Uit" laat de pin los (input / zwevend) in plaats van 3,3 V te sturen, omdat
+// 3,3 V niet hoog genoeg is om een module op 5 V helemaal uit te zetten.
 void setRelay(int pin, bool on) {
   if (on) {
     digitalWrite(pin, LOW);
@@ -73,28 +95,151 @@ void enterState(Group &g, int s) {
   if (s == MOVING_DOWN) setRelay(g.pinDown, true);
 }
 
+bool isMoving(const Group &g) {
+  return g.state == MOVING_UP || g.state == MOVING_DOWN;
+}
+
 unsigned long stateLength(const Group &g) {
   switch (g.state) {
     case STARTING:    return g.startDelayMs;
     case MOVING_UP:
     case MOVING_DOWN: return g.moveMs;
+    case STOPPED:     return 0;
     default:          return g.restMs;
   }
 }
 
 void updateGroup(Group &g) {
-  if (millis() - g.stateStart < stateLength(g)) return;
+  unsigned long inState = millis() - g.stateStart;
+
+  if (g.state == STOPPED) {
+    if (g.enabled && inState >= RELAY_GAP_MS) enterState(g, g.resumeMove);
+    return;
+  }
+  // Uitgezet: een lopende beweging wordt eerst afgemaakt, een pauze of startwacht stopt meteen
+  if (!g.enabled && !isMoving(g)) {
+    enterState(g, STOPPED);
+    return;
+  }
+  if (inState < stateLength(g)) return;
+
   switch (g.state) {
-    // Start by going down so both actuators begin from the same end
-    case STARTING:        enterState(g, MOVING_DOWN);     break;
-    case MOVING_UP:       enterState(g, REST_AFTER_UP);   break;
-    case REST_AFTER_UP:   enterState(g, MOVING_DOWN);     break;
-    case MOVING_DOWN:     enterState(g, REST_AFTER_DOWN); break;
-    case REST_AFTER_DOWN: g.cycles++; enterState(g, MOVING_UP); break;
+    // Begin met omlaag, zodat beide actuatoren vanaf hetzelfde eind starten
+    case STARTING:
+      enterState(g, MOVING_DOWN);
+      break;
+    case MOVING_UP:
+      g.cycles++;
+      g.resumeMove = MOVING_DOWN;
+      enterState(g, g.enabled ? REST_AFTER_UP : STOPPED);
+      break;
+    case REST_AFTER_UP:
+      enterState(g, MOVING_DOWN);
+      break;
+    case MOVING_DOWN:
+      g.resumeMove = MOVING_UP;
+      enterState(g, g.enabled ? REST_AFTER_DOWN : STOPPED);
+      break;
+    case REST_AFTER_DOWN:
+      enterState(g, MOVING_UP);
+      break;
   }
 }
 
-// One group row in the blue area: "150mm UP     11s" + progress bar
+// Noodstop: alle relais meteen uit. De volgende start gaat OMLAAG, zodat beide
+// actuatoren van een groep weer tegen de eindstop komen en gelijk lopen.
+void stopAll() {
+  for (int i = 0; i < GROUP_COUNT; i++) {
+    groups[i].enabled = false;
+    groups[i].resumeMove = MOVING_DOWN;
+    enterState(groups[i], STOPPED);
+  }
+}
+
+// Vaste code voor de webpagina (die vertaalt hem zelf)
+const char* stateCode(const Group &g) {
+  switch (g.state) {
+    case MOVING_UP:   return "UP";
+    case MOVING_DOWN: return "DOWN";
+    case STARTING:    return "WAIT";
+    case STOPPED:     return "OFF";
+    default:          return "REST";
+  }
+}
+
+// Tekst op het OLED-scherm
+const char* stateLabel(const Group &g) {
+  switch (g.state) {
+    case MOVING_UP:   return "OMHOOG";
+    case MOVING_DOWN: return "OMLAAG";
+    case STARTING:    return "START";
+    case STOPPED:     return "UIT";
+    default:          return "PAUZE";
+  }
+}
+
+// ---------- WEB ----------
+void handleStatus() {
+  String json = "{\"clients\":" + String(WiFi.softAPgetStationNum()) + ",\"groups\":[";
+  for (int i = 0; i < GROUP_COUNT; i++) {
+    const Group &g = groups[i];
+    unsigned long len = stateLength(g);
+    unsigned long elapsed = millis() - g.stateStart;
+    if (elapsed > len) elapsed = len;
+    int pct = len ? (int)(100UL * elapsed / len) : 0;
+    unsigned long left = (len - elapsed + 999) / 1000;
+    if (i) json += ",";
+    json += "{\"name\":\"" + String(g.name) + "\"";
+    json += ",\"on\":" + String(g.enabled ? "true" : "false");
+    json += ",\"state\":\"" + String(stateCode(g)) + "\"";
+    json += ",\"left\":" + String(left);
+    json += ",\"pct\":" + String(pct);
+    json += ",\"cycles\":" + String(g.cycles) + "}";
+  }
+  json += "]}";
+  server.send(200, "application/json", json);
+}
+
+void handleSet() {
+  int i = server.arg("g").toInt();
+  if (!server.hasArg("g") || i < 0 || i >= GROUP_COUNT) {
+    server.send(400, "text/plain", "onbekende groep");
+    return;
+  }
+  groups[i].enabled = server.arg("on") == "1";
+  server.send(200, "text/plain", "ok");
+}
+
+void handleAll() {
+  bool on = server.arg("on") == "1";
+  for (int i = 0; i < GROUP_COUNT; i++) groups[i].enabled = on;
+  server.send(200, "text/plain", "ok");
+}
+
+void handleStop() {
+  stopAll();
+  server.send(200, "text/plain", "ok");
+}
+
+void setupWeb() {
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(WIFI_NAAM, WIFI_WACHTWOORD);
+
+  server.on("/", HTTP_GET, []() { server.send_P(200, "text/html", PAGE_HTML); });
+  server.on("/logo.png", HTTP_GET, []() {
+    server.sendHeader("Cache-Control", "max-age=86400");
+    server.send_P(200, "image/png", (const char*)LOGO_PNG, LOGO_PNG_LEN);
+  });
+  server.on("/status", HTTP_GET, handleStatus);
+  server.on("/set", HTTP_POST, handleSet);
+  server.on("/all", HTTP_POST, handleAll);
+  server.on("/stop", HTTP_POST, handleStop);
+  server.onNotFound([]() { server.send(404, "text/plain", "niet gevonden"); });
+  server.begin();
+}
+
+// ---------- OLED ----------
+// Eén regel per groep in het blauwe deel: "150mm OMHOOG ^  11s" + voortgangsbalk
 void drawGroup(const Group &g, int y) {
   unsigned long len = stateLength(g);
   unsigned long elapsed = millis() - g.stateStart;
@@ -104,23 +249,19 @@ void drawGroup(const Group &g, int y) {
   display.setCursor(0, y);
   display.print(g.name);
   display.print(" ");
-  switch (g.state) {
-    case MOVING_UP:   display.print("UP");   break;
-    case MOVING_DOWN: display.print("DOWN"); break;
-    case STARTING:    display.print("WAIT"); break;
-    default:          display.print("REST"); break;
-  }
+  display.print(stateLabel(g));
 
-  // Direction arrow after the text
-  int ax = 84;
+  // Pijltje voor de richting
+  int ax = 82;
   if (g.state == MOVING_UP)   display.fillTriangle(ax, y + 6, ax + 6, y + 6, ax + 3, y, SSD1306_WHITE);
   if (g.state == MOVING_DOWN) display.fillTriangle(ax, y, ax + 6, y, ax + 3, y + 6, SSD1306_WHITE);
 
-  String t = String(left) + "s";
+  // Rechts: resterende seconden, of "stopt" als een uitgezette groep zijn beweging afmaakt
+  String t = g.state == STOPPED ? "" : (g.enabled ? String(left) + "s" : String("stopt"));
   display.setCursor(128 - 6 * t.length(), y);
   display.print(t);
 
-  int w = len ? (int)(126UL * elapsed / len) : 126;
+  int w = len ? (int)(126UL * elapsed / len) : 0;
   display.drawRect(0, y + 10, 128, 8, SSD1306_WHITE);
   display.fillRect(1, y + 11, w, 6, SSD1306_WHITE);
 }
@@ -130,14 +271,17 @@ void drawScreen() {
   display.setTextColor(SSD1306_WHITE);
   display.setTextSize(1);
 
-  // Top band (yellow, y 0-15): cycle counts
+  // Gele band (y 0-15): aantal cycli en aantal verbonden telefoons
   display.setCursor(0, 4);
-  display.print("Cycles A:");
+  display.print("A:");
   display.print(groups[0].cycles);
   display.print(" B:");
   display.print(groups[1].cycles);
+  String w = "WiFi " + String(WiFi.softAPgetStationNum());
+  display.setCursor(128 - 6 * w.length(), 4);
+  display.print(w);
 
-  // Blue area (y 16-63): one row + bar per group
+  // Blauwe deel (y 16-63): regel + balk per groep
   drawGroup(groups[0], 18);
   drawGroup(groups[1], 42);
 
@@ -154,16 +298,25 @@ void setup() {
 
   Wire.begin(OLED_SDA, OLED_SCL);
   if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
-    Serial.println("OLED not found - check board selection");
+    Serial.println("OLED niet gevonden - controleer de boardkeuze");
   }
+
+  setupWeb();
+  Serial.print("Wifi: ");
+  Serial.print(WIFI_NAAM);
+  Serial.print("  pagina: http://");
+  Serial.println(WiFi.softAPIP());
 
   for (int i = 0; i < GROUP_COUNT; i++) {
     groups[i].cycles = 0;
+    groups[i].enabled = START_AAN;
+    groups[i].resumeMove = MOVING_DOWN;
     enterState(groups[i], STARTING);
   }
 }
 
 void loop() {
+  server.handleClient();
   for (int i = 0; i < GROUP_COUNT; i++) updateGroup(groups[i]);
 
   static unsigned long lastDraw = 0;
