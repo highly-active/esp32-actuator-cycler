@@ -89,7 +89,7 @@ h1 { font-size: 1.5rem; margin: 8px 0 4px; }
     <span class="festive-text">Praalwagen</span>
   </div>
   <h1>Actuatoren</h1>
-  <p class="uitleg">Zet een groep aan of uit. Uitzetten maakt de huidige beweging eerst af. Noodstop stopt alles meteen.</p>
+  <p class="uitleg">Zet een actuator aan of uit. Uitzetten maakt de huidige beweging eerst af. Noodstop stopt alles meteen.</p>
   <div id="fout" class="melding" hidden>Geen verbinding met de wagen.</div>
   <div id="groepen"></div>
   <button class="knop primair" onclick="stuur('/all?on=1')">Alles aan</button>

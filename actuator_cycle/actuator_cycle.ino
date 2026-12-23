@@ -1,11 +1,13 @@
-// Twee groepen VEVOR OK648 lineaire actuatoren. Elke groep beweegt samen in een
-// eindeloze in/uit-cyclus:
-//   groep A: 2x 150 mm (relais op GPIO 32 / 33)
-//   groep B: 2x 300 mm (relais op GPIO 25 / 26)
-// Het ingebouwde OLED-scherm toont per groep de stand, de resterende tijd en een voortgangsbalk.
+// Vier VEVOR OK648 lineaire actuatoren, elk met een eigen paar relais (8 relais).
+// Elke actuator beweegt los in een eindeloze in/uit-cyclus:
+//   150-1: 150 mm (relais op GPIO 32 / 33)
+//   150-2: 150 mm (relais op GPIO 27 / 13)
+//   300-1: 300 mm (relais op GPIO 25 / 26)
+//   300-2: 300 mm (relais op GPIO 18 / 19)
+// Het ingebouwde OLED-scherm toont per actuator de stand, de resterende tijd en een voortgangsbalk.
 //
 // Bediening met de telefoon: de ESP32 maakt een eigen wifi-netwerk. Verbind daarmee
-// en open http://192.168.4.1 om elke groep aan/uit te zetten of alles te stoppen.
+// en open http://192.168.4.1 om elke actuator aan/uit te zetten of alles te stoppen.
 //
 // Bibliotheken (Arduino IDE > Library Manager): "Adafruit SSD1306" + "Adafruit GFX Library"
 // WiFi en WebServer zitten in het ESP32-boardpakket.
@@ -28,16 +30,16 @@
 const char* WIFI_NAAM       = "Gabbepappers-Wagen";
 const char* WIFI_WACHTWOORD = "gabbepap";
 
-// true  = beide groepen starten bij het aanzetten (de wagen werkt ook zonder telefoon)
-// false = groepen wachten tot ze met de telefoon aangezet worden
+// true  = alle actuatoren starten bij het aanzetten (de wagen werkt ook zonder telefoon)
+// false = actuatoren wachten tot ze met de telefoon aangezet worden
 const bool START_AAN = true;
 
-// Bewegingstijd = volledige slag / snelheid, plus ~2 s extra zodat beide actuatoren
-// van een groep altijd hun eindstop halen (zo blijven ze gelijk lopen).
+// Bewegingstijd = volledige slag / snelheid, plus ~2 s extra zodat elke actuator
+// altijd zijn eindstop haalt (zo blijven de twee van dezelfde lengte gelijk lopen).
 //   150 mm @ 14 mm/s ~ 11 s -> 13 s
 //   300 mm @ 14 mm/s ~ 22 s -> 24 s   (1000 N-versie)
 //   300 mm @  5 mm/s = 60 s -> 62 s   (1500 N-versie)
-// Groep B staat op 62 s zodat het met beide 300 mm-versies werkt. Meet een echte
+// De 300 mm staan op 62 s zodat het met beide 300 mm-versies werkt. Meet een echte
 // slag en verlaag het als je de snelle versie hebt.
 //
 // De pauze komt na elke beweging (OMHOOG, pauze, OMLAAG, pauze).
@@ -45,10 +47,11 @@ const bool START_AAN = true;
 
 enum State { STARTING, MOVING_UP, REST_AFTER_UP, MOVING_DOWN, REST_AFTER_DOWN, STOPPED };
 
+// Eén Group per actuator
 struct Group {
-  const char*   name;
-  int           pinUp;     // relais IN -> rode draden van de actuatoren
-  int           pinDown;   // relais IN -> zwarte draden van de actuatoren
+  const char*   name;      // max. 6 tekens, anders past de regel niet op het OLED
+  int           pinUp;     // relais IN -> rode draad van de actuator
+  int           pinDown;   // relais IN -> zwarte draad van de actuator
   unsigned long moveMs;
   unsigned long restMs;
   unsigned long startDelayMs;  // wachttijd voor de eerste beweging
@@ -60,15 +63,19 @@ struct Group {
   unsigned long cycles;        // aantal afgemaakte OMHOOG-bewegingen
 };
 
+// GPIO 0, 2, 5, 12 en 15 (opstartpinnen), 6-11 (flash), 14 (pulst bij opstarten),
+// 21/22 (OLED) en 34-39 (alleen ingang) worden bewust niet gebruikt.
 Group groups[] = {
   // naam    omhoog omlaag beweging pauze startvertraging
-  { "150mm", 32,    33,    13000,   1000, 0    },
+  { "150-1", 32,    33,    13000,   1000, 0    },
+  { "150-2", 27,    13,    13000,   1000, 0    },
   // 1 s later starten, zodat niet alle actuatoren tegelijk hun startstroom trekken
-  { "300mm", 25,    26,    62000,   1000, 1000 },
+  { "300-1", 25,    26,    62000,   1000, 1000 },
+  { "300-2", 18,    19,    62000,   1000, 1000 },
 };
 const int GROUP_COUNT = sizeof(groups) / sizeof(groups[0]);
 
-// Minimale tijd met beide relais uit voordat een gestopte groep weer start
+// Minimale tijd met beide relais uit voordat een gestopte actuator weer start
 const unsigned long RELAY_GAP_MS = 200;
 
 Adafruit_SSD1306 display(128, 64, &Wire, OLED_RST);
@@ -124,7 +131,7 @@ void updateGroup(Group &g) {
   if (inState < stateLength(g)) return;
 
   switch (g.state) {
-    // Begin met omlaag, zodat beide actuatoren vanaf hetzelfde eind starten
+    // Begin met omlaag, zodat alle actuatoren vanaf hetzelfde eind starten
     case STARTING:
       enterState(g, MOVING_DOWN);
       break;
@@ -146,8 +153,8 @@ void updateGroup(Group &g) {
   }
 }
 
-// Noodstop: alle relais meteen uit. De volgende start gaat OMLAAG, zodat beide
-// actuatoren van een groep weer tegen de eindstop komen en gelijk lopen.
+// Noodstop: alle relais meteen uit. De volgende start gaat OMLAAG, zodat elke
+// actuator weer tegen de eindstop komt en ze weer gelijk lopen.
 void stopAll() {
   for (int i = 0; i < GROUP_COUNT; i++) {
     groups[i].enabled = false;
@@ -203,7 +210,7 @@ void handleStatus() {
 void handleSet() {
   int i = server.arg("g").toInt();
   if (!server.hasArg("g") || i < 0 || i >= GROUP_COUNT) {
-    server.send(400, "text/plain", "onbekende groep");
+    server.send(400, "text/plain", "onbekende actuator");
     return;
   }
   groups[i].enabled = server.arg("on") == "1";
@@ -239,7 +246,7 @@ void setupWeb() {
 }
 
 // ---------- OLED ----------
-// Eén regel per groep in het blauwe deel: "150mm OMHOOG ^  11s" + voortgangsbalk
+// Eén regel van 12 px per actuator in het blauwe deel: "150-1 OMHOOG ^  11s" + dunne voortgangsbalk
 void drawGroup(const Group &g, int y) {
   unsigned long len = stateLength(g);
   unsigned long elapsed = millis() - g.stateStart;
@@ -256,14 +263,15 @@ void drawGroup(const Group &g, int y) {
   if (g.state == MOVING_UP)   display.fillTriangle(ax, y + 6, ax + 6, y + 6, ax + 3, y, SSD1306_WHITE);
   if (g.state == MOVING_DOWN) display.fillTriangle(ax, y, ax + 6, y, ax + 3, y + 6, SSD1306_WHITE);
 
-  // Rechts: resterende seconden, of "stopt" als een uitgezette groep zijn beweging afmaakt
+  // Rechts: resterende seconden, of "stopt" als een uitgezette actuator zijn beweging afmaakt
   String t = g.state == STOPPED ? "" : (g.enabled ? String(left) + "s" : String("stopt"));
   display.setCursor(128 - 6 * t.length(), y);
   display.print(t);
 
-  int w = len ? (int)(126UL * elapsed / len) : 0;
-  display.drawRect(0, y + 10, 128, 8, SSD1306_WHITE);
-  display.fillRect(1, y + 11, w, 6, SSD1306_WHITE);
+  // Balk van 3 px hoog: dunne lijn als spoor, dikke lijn als voortgang
+  int w = len ? (int)(128UL * elapsed / len) : 0;
+  display.drawFastHLine(0, y + 10, 128, SSD1306_WHITE);
+  display.fillRect(0, y + 9, w, 3, SSD1306_WHITE);
 }
 
 void drawScreen() {
@@ -271,19 +279,18 @@ void drawScreen() {
   display.setTextColor(SSD1306_WHITE);
   display.setTextSize(1);
 
-  // Gele band (y 0-15): aantal cycli en aantal verbonden telefoons
+  // Gele band (y 0-15): aantal cycli per actuator ("12/12/3/3") en aantal verbonden telefoons
   display.setCursor(0, 4);
-  display.print("A:");
-  display.print(groups[0].cycles);
-  display.print(" B:");
-  display.print(groups[1].cycles);
+  for (int i = 0; i < GROUP_COUNT; i++) {
+    if (i) display.print("/");
+    display.print(groups[i].cycles);
+  }
   String w = "WiFi " + String(WiFi.softAPgetStationNum());
   display.setCursor(128 - 6 * w.length(), 4);
   display.print(w);
 
-  // Blauwe deel (y 16-63): regel + balk per groep
-  drawGroup(groups[0], 18);
-  drawGroup(groups[1], 42);
+  // Blauwe deel (y 16-63): 4 regels van 12 px, elk met tekst + balk
+  for (int i = 0; i < GROUP_COUNT && i < 4; i++) drawGroup(groups[i], 16 + 12 * i);
 
   display.display();
 }
