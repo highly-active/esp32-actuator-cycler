@@ -13,6 +13,7 @@ Elke actuator begint met OMLAAG, daarna steeds pauze, OMHOOG, pauze, OMLAAG.
 - Start vanzelf zonder telefoon of werkende wifi, tenzij de fysieke pauzeknop is ingedrukt
 - De vier actuatoren starten gespreid. De ESP32 bewaart de ingestelde startvertragingen en slagduren bij stroomuitval
 - **Bediening met de telefoon via wifi**: per actuator aan/uit, startvertraging en slagduur, "Alles aan" en een softwarestop
+- **Web OTA** (Over-The-Air): nieuwe firmware installeren via dezelfde webpagina, met een tijdelijke code op het OLED-scherm
 - OLED-scherm (SSD1306, 128x64):
   - gele band: aantal cycli per actuator (`12/12/3/3`) en het aantal verbonden telefoons (`WiFi 1`)
   - blauwe deel: per actuator een regel met OMHOOG / OMLAAG / PAUZE / UIT, een pijltje, de resterende seconden en een dunne voortgangsbalk
@@ -149,11 +150,25 @@ De relaismodules hebben een H/L-jumper. Op **H** schakelde het 3,3 V-signaal van
 
 ## Software
 
-1. Installeer het ESP32-boardpakket (Espressif) in de Arduino IDE.
+1. Installeer het ESP32-boardpakket (Espressif, versie 3.3.12) in de Arduino IDE.
 2. Installeer de bibliotheken **Adafruit SSD1306** en **Adafruit GFX Library**.
 3. Open `actuator_cycle/actuator_cycle.ino` (met `page.h` en `logo.h` in dezelfde map), kies je ESP32-board en poort, en upload.
 
-De sketch met wifi gebruikt ongeveer 75 % van het flashgeheugen. Is dat ooit te weinig, kies dan **Tools > Partition Scheme > Huge APP (3MB No OTA)**.
+### Firmware bijwerken via wifi (Web OTA)
+
+**Eerste keer via USB:** kies voor deze ESP32 met 4 MB flash onder **Tools > Partition Scheme** de standaardindeling met twee app-partities (elk 1,25 MiB). Upload deze versie met de USB-kabel. **Huge APP (No OTA)** werkt niet. Een andere partitie-indeling installeren kan alleen via de kabel.
+
+**Elke volgende update:**
+
+1. Kies in de Arduino IDE hetzelfde board en dezelfde partitie-indeling. Gebruik **Sketch > Export Compiled Binary**. Neem uitsluitend `actuator_cycle.ino.bin` uit de buildmap, niet `merged`, `bootloader` of `partitions`. Gebruik alleen zelfgebouwde firmware voor deze wagen. Een Git-push installeert niets op de ESP32.
+2. **Koppel de motorvoeding los**, maar houd de ESP32 stabiel gevoed. Na een geslaagde update start hij vanzelf opnieuw en begint de beweging weer, tenzij de fysieke pauzeknop ingedrukt is.
+3. Verbind met de wifi van de wagen en open **http://192.168.4.1**. Tik op **NOODSTOP**. Alle acht relais gaan uit. Op het OLED-scherm verschijnt `OTA:` met acht cijfers. De code geldt twee minuten voor één uploadpoging. Opnieuw een actuator aanzetten maakt de code ongeldig. De fysieke pauzeknop alleen geeft geen code.
+4. Open onderaan **Firmware bijwerken via wifi**, kies het bestand, vul de code in en tik op **Bijwerken en herstarten**. Blijf verbonden en onderbreek de voeding niet. Tijdens het schrijven kan de webpagina geen andere opdrachten verwerken.
+5. Na succes: verbind opnieuw met de wifi en vernieuw de pagina. Controleer de instellingen en de relais met de motorvoeding nog los. Zet alles spanningsloos voordat je de motorvoeding weer aansluit.
+
+Bij een geweigerde of afgebroken upload start de ESP32 niet op commando opnieuw. Druk voor een nieuwe poging weer op **NOODSTOP**. Bij verbindingsverlies kan de bevestiging ontbreken: controleer eerst de ESP32. Houd een USB-kabel beschikbaar voor herstel.
+
+De code staat niet in de repository. De webpagina gebruikt HTTP zonder versleuteling en controleert geen digitale handtekening van de maker. Werk alleen bij op een vertrouwd, afgeschermd wifinetwerk en vervang het openbare standaardwachtwoord.
 
 ### Instellingen
 

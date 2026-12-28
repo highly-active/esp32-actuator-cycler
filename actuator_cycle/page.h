@@ -85,6 +85,9 @@ summary { cursor: pointer; font-weight: 700; }
 #tijden { width: 100%; text-align: center; border-spacing: 4px 8px; }
 #tijden th { font-size: 0.9rem; }
 #tijden input { width: 100%; max-width: 6em; padding: 8px 4px; font-size: 1rem; text-align: center; border: 1px solid var(--rand); border-radius: 6px; }
+#update input { display: block; width: 100%; margin: 6px 0 14px; font-size: 1rem; }
+#code { border: 1px solid var(--rand); border-radius: 6px; padding: 10px; }
+body.bijwerken .knop { pointer-events: none; opacity: 0.5; }
 .melding { background: #fdecea; color: #b3261e; border-radius: 10px; padding: 12px 14px; margin-bottom: 16px; }
 </style>
 </head>
@@ -125,6 +128,21 @@ summary { cursor: pointer; font-weight: 700; }
   </details>
   <div id="groepen"></div>
   <button class="knop primair" id="alles" onclick="stuur('/all?on=1')" disabled>Alles aan</button>
+  <details>
+    <summary>Firmware bijwerken via wifi</summary>
+    <p><b>Koppel eerst de 12 V-motorvoeding los.</b> Laat de ESP32 aan. Na de update starten de actuatoren automatisch.</p>
+    <p>Tik bovenaan op NOODSTOP. De code op het OLED-scherm is 2 minuten geldig voor 1 poging.</p>
+    <form id="update">
+      <label>Firmware (actuator_cycle.ino.bin)
+        <input type="file" id="firmware" accept=".bin" required>
+      </label>
+      <label>OTA-code van het scherm
+        <input id="code" type="password" inputmode="numeric" autocomplete="off" pattern="[0-9]{8}" maxlength="8" required>
+      </label>
+      <button class="knop primair" id="upload" disabled>Bijwerken en herstarten</button>
+    </form>
+    <p id="updateStatus" role="status"></p>
+  </details>
 </main>
 <script>
 const NAMEN = { UP: "Omhoog", DOWN: "Omlaag", REST: "Pauze", WAIT: "Start...", OFF: "Uit" };
@@ -134,8 +152,48 @@ const bewaar = document.getElementById("bewaar");
 const resultaat = document.getElementById("resultaat");
 let gewijzigd = false;
 let bezig = false;
+let bijwerken = false;
+const upload = document.getElementById("upload");
+const updateStatus = document.getElementById("updateStatus");
+
+document.getElementById("update").onsubmit = async e => {
+  e.preventDefault();
+  if (bijwerken || upload.disabled) return;
+  const bestand = document.getElementById("firmware").files[0];
+  const code = document.getElementById("code");
+  if (!bestand || !bestand.size || bestand.name !== "actuator_cycle.ino.bin") {
+    updateStatus.textContent = "Kies actuator_cycle.ino.bin, niet het bootloader-, partities- of merged-bestand.";
+    return;
+  }
+  if (!confirm("Motorvoeding los? Na de update start de ESP32 automatisch de bewegingen.")) return;
+  bijwerken = true;
+  document.body.classList.add("bijwerken");
+  upload.disabled = true;
+  updateStatus.textContent = "Bezig met bijwerken. Laat de ESP32 aan en blijf verbonden.";
+  try {
+    const r = await fetch("/update", {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream", "X-OTA-Code": code.value },
+      body: bestand
+    });
+    const tekst = await r.text();
+    if (r.ok) {
+      updateStatus.textContent = tekst + " Verbind opnieuw met wifi en vernieuw deze pagina.";
+      return;
+    }
+    updateStatus.textContent = "Update mislukt: " + tekst;
+  } catch (e) {
+    updateStatus.textContent = "Geen bevestiging. Controleer de ESP32 en verbind opnieuw voordat je het nogmaals probeert.";
+  } finally {
+    code.value = "";
+  }
+  bijwerken = false;
+  document.body.classList.remove("bijwerken");
+  await laad();
+};
 
 async function stuur(url) {
+  if (bijwerken) return false;
   const fout = document.getElementById("actieFout");
   fout.hidden = true;
   try {
@@ -173,6 +231,8 @@ formulier.onsubmit = async e => {
 };
 
 function teken(d) {
+  if (bijwerken) return;
+  upload.disabled = !d.otaReady || bezig;
   document.getElementById("pauze").hidden = !d.paused;
   document.getElementById("alles").disabled = d.paused;
   bewaar.disabled = bezig;
@@ -213,6 +273,7 @@ function teken(d) {
 }
 
 function laad() {
+  if (bijwerken) return;
   return fetch("/status")
     .then(r => r.json())
     .then(d => { document.getElementById("fout").hidden = true; teken(d); })

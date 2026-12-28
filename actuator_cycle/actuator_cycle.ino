@@ -10,11 +10,13 @@
 // en open http://192.168.4.1 om elke actuator aan/uit te zetten of alles te stoppen.
 //
 // Bibliotheken (Arduino IDE > Library Manager): "Adafruit SSD1306" + "Adafruit GFX Library"
-// WiFi en WebServer zitten in het ESP32-boardpakket.
+// WiFi, WebServer en Update zitten in het ESP32-boardpakket (3.3.12).
 
 #include <Wire.h>
 #include <WiFi.h>
 #include <WebServer.h>
+#include <Update.h>
+#include <esp_random.h>
 #include <Preferences.h>
 #include <mutex>
 #include <Adafruit_GFX.h>
@@ -89,6 +91,10 @@ bool storageReady = false;
 
 Adafruit_SSD1306 display(128, 64, &Wire, OLED_RST);
 WebServer server(80);
+String otaCode;
+unsigned long otaIssuedMs = 0;
+const unsigned long OTA_WINDOW_MS = 120000;
+const char *otaError = nullptr;
 
 // Relais-jumper op "L" (laag-actief): IN naar GND trekken = relais aan.
 // "Uit" laat de pin los (input / zwevend) in plaats van 3,3 V te sturen, omdat
@@ -260,10 +266,16 @@ const char* stateLabel(const Group &g) {
 }
 
 // ---------- WEB ----------
+bool otaReady() {
+  if (millis() - otaIssuedMs >= OTA_WINDOW_MS) otaCode = "";
+  return !otaCode.isEmpty();
+}
+
 void handleStatus() {
   Group current[GROUP_COUNT];
   bool paused = snapshot(current);
   String json = "{\"clients\":" + String(WiFi.softAPgetStationNum());
+  json += ",\"otaReady\":" + String(otaReady() ? "true" : "false");
   json += ",\"paused\":" + String(paused ? "true" : "false") + ",\"groups\":[";
   for (int i = 0; i < GROUP_COUNT; i++) {
     const Group &g = current[i];
@@ -293,6 +305,7 @@ void setEnabled(int index) {
     std::lock_guard<std::mutex> lock(motionMutex);
     blocked = on && (buttonHeld || digitalRead(PAUSE_PIN) == LOW);
     if (!blocked) {
+      if (on) otaCode = "";
       for (int i = 0; i < GROUP_COUNT; i++) {
         if (index == -1 || index == i) groups[i].enabled = on;
       }
@@ -355,7 +368,63 @@ void handleStop() {
     std::lock_guard<std::mutex> lock(motionMutex);
     stopAll(true);
   }
+  otaCode = String(10000000UL + esp_random() % 90000000UL);
+  otaIssuedMs = millis();
   server.send(200, "text/plain", "ok");
+}
+
+// WebServer verwerkt de hele upload synchroon. Alleen een webstop geeft een
+// code; loslaten van de pauzeknop kan de uitgeschakelde motoren niet starten.
+void receiveFirmware() {
+  if (!server.hasRaw()) return;
+  HTTPRaw &chunk = server.raw();
+  if (chunk.status == RAW_START) {
+    otaError = nullptr;
+    bool allowed = otaReady() && server.header("X-OTA-Code") == otaCode;
+    otaCode = "";
+    if (!allowed) {
+      otaError = "Code onjuist of verlopen. Tik opnieuw op NOODSTOP.";
+      return;
+    }
+    int bytes = server.clientContentLength();
+    if (server.header("Content-Type") != "application/octet-stream" || bytes <= 0) {
+      otaError = "Kies het firmwarebestand actuator_cycle.ino.bin.";
+      return;
+    }
+    if (!Update.begin(bytes, U_FLASH)) {
+      otaError = Update.hasError() ? Update.errorString() : "Kan de firmware-update niet starten.";
+      return;
+    }
+    display.clearDisplay();
+    display.setCursor(0, 4);
+    display.print("UPDATE - NIET UIT");
+    display.display();
+  } else if (chunk.status == RAW_ABORTED) {
+    if (Update.isRunning()) Update.abort();
+    Serial.println("Firmware-upload afgebroken");
+  } else if (chunk.status == RAW_WRITE && !otaError) {
+    if (Update.write(chunk.buf, chunk.currentSize) != chunk.currentSize) {
+      otaError = Update.hasError() ? Update.errorString() : "Firmware niet volledig geschreven.";
+      if (Update.isRunning()) Update.abort();
+    }
+  }
+}
+
+void finishFirmware() {
+  if (!server.hasRaw() || server.raw().status != RAW_END) {
+    server.send(400, "text/plain", "Geen firmware ontvangen.");
+    return;
+  }
+  if (!otaError && !Update.end()) {
+    otaError = Update.hasError() ? Update.errorString() : "Firmware niet geaccepteerd.";
+  }
+  if (otaError) {
+    server.send(400, "text/plain", otaError);
+    return;
+  }
+  server.send(200, "text/plain", "Update geslaagd. De ESP32 start nu opnieuw.");
+  delay(500);
+  ESP.restart();
 }
 
 void setupWeb() {
@@ -365,6 +434,8 @@ void setupWeb() {
     return;
   }
 
+  const char *headers[] = {"X-OTA-Code", "Content-Type"};
+  server.collectHeaders(headers, 2);
   server.on("/", HTTP_GET, []() { server.send_P(200, "text/html", PAGE_HTML); });
   server.on("/logo.png", HTTP_GET, []() {
     server.sendHeader("Cache-Control", "max-age=86400");
@@ -375,6 +446,7 @@ void setupWeb() {
   server.on("/all", HTTP_POST, handleAll);
   server.on("/offsets", HTTP_POST, handleTimings);
   server.on("/stop", HTTP_POST, handleStop);
+  server.on("/update", HTTP_POST, finishFirmware, receiveFirmware);
   server.onNotFound([]() { server.send(404, "text/plain", "niet gevonden"); });
   server.begin();
 }
@@ -417,7 +489,10 @@ void drawScreen() {
 
   // Gele band (y 0-15): aantal cycli per actuator ("12/12/3/3") en aantal verbonden telefoons
   display.setCursor(0, 4);
-  if (paused) {
+  if (otaReady()) {
+    display.print("OTA:");
+    display.print(otaCode);
+  } else if (paused) {
     display.print("KNOP: PAUZE");
   } else {
     for (int i = 0; i < GROUP_COUNT; i++) {
