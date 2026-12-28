@@ -108,6 +108,16 @@ summary { cursor: pointer; font-weight: 700; }
         <thead><tr><th>Actuator</th><th>Vertraging (s)</th><th>Slagduur (s)</th></tr></thead>
         <tbody id="tijdvelden"></tbody>
       </table>
+      <details>
+        <summary>Welke slagduur past bij mijn actuator?</summary>
+        <p>Verwachte tijd voor een volledige slag in één richting, met daarnaast de instelling inclusief ongeveer 2 s marge:</p>
+        <ul>
+          <li><b>300 mm snel</b> (1000 N, 14 mm/s): circa 22 s. Stel <b>24 s</b> in.</li>
+          <li><b>300 mm langzaam</b> (1500 N, 5 mm/s): circa 60 s. Stel <b>62 s</b> in.</li>
+          <li><b>150 mm</b> (14 mm/s): circa 11 s. Stel <b>13 s</b> in.</li>
+        </ul>
+        <p class="uitleg">Twijfel je? Meet onder belasting hoe lang de actuator van eindstop tot eindstop beweegt, omhoog en omlaag. Neem de langste tijd, rond naar boven af en tel er 2 s bij op.</p>
+      </details>
       <p class="uitleg">Opslaan onderbreekt de beweging. De ingeschakelde actuatoren beginnen opnieuw, eerst omlaag. De tijden blijven bewaard.</p>
       <button class="knop primair" id="bewaar" disabled>Opslaan en opnieuw starten</button>
       <p id="resultaat" role="status"></p>

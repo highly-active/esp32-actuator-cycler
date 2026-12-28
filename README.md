@@ -2,8 +2,8 @@
 
 ESP32-sketch voor de praalwagen van **C.V. De Gabbepappers**. Hij stuurt vier 12 V lineaire actuatoren (VEVOR OK648) elk via een eigen paar relais aan en laat elke actuator eindeloos op en neer gaan. Het ingebouwde OLED-scherm toont de stand van alle vier, en met je telefoon kun je elke actuator los aan- of uitzetten.
 
-- **150-1** en **150-2:** 150 mm
-- **300-1** en **300-2:** 300 mm
+- **150-1**, **150-2** en **150-3:** 150 mm
+- **300-1:** 300 mm
 
 Elke actuator begint met OMLAAG, daarna steeds pauze, OMHOOG, pauze, OMLAAG.
 
@@ -42,14 +42,16 @@ Open op de telefoon **Startvertraging en slagduur per actuator**. Vul hele secon
 | Actuator | Startvertraging (0-120 s) | Slagduur per richting (1-120 s) |
 |----------|---------------------------|--------------------------------|
 | 150-1 | 0 s | 13 s |
-| 150-2 | 7 s | 13 s |
+| 150-2 | 9 s | 13 s |
+| 150-3 | 19 s | 13 s |
 | 300-1 | 3 s | 62 s |
-| 300-2 | 34 s | 62 s |
 
-- **Startvertraging:** eenmalig vanaf hetzelfde startmoment, niet vanaf de vorige actuator. Standaard zit er ongeveer een kwart cyclus verschil binnen elk paar. Bij verschillende slagduren verschuift dat verschil tijdens het draaien.
+- **Startvertraging:** eenmalig vanaf hetzelfde startmoment, niet vanaf de vorige actuator. De drie korte actuatoren starten op 0, 9 en 19 s, ongeveer een derde cyclus uit elkaar. De lange actuator start op 3 s.
 - **Slagduur:** hoe lang het relais per richting aanstaat. Bij 13 s duurt een cyclus 28 s: 13 s omlaag, 1 s pauze, 13 s omhoog en 1 s pauze. De motorsnelheid verandert niet. Meet de slag onder belasting: bij een te korte tijd haalt de actuator mogelijk zijn eindstop niet. De ESP32 meet de positie niet.
 
 Tik op **Opslaan en opnieuw starten**. Dit onderbreekt de bewegingen en start de ingeschakelde actuatoren opnieuw volgens de nieuwe tijden. Uitgeschakelde actuatoren blijven uit. Alleen de tijden worden bewaard: na stroomuitval staan alle vier weer aan, tenzij de pauzeknop ze tegenhoudt.
+
+Heb je eerder tijden opgeslagen voor twee korte en twee lange actuatoren? Die blijven per relaispaar bewaard. Controleer na het uploaden vooral de slagduur van **150-3** (relais 5 en 6) en stel de tijden zo nodig in volgens de tabel hierboven.
 
 ## Bediening met de telefoon
 
@@ -80,8 +82,8 @@ Goed om te weten:
 |-----------|-------------|
 | ESP32 met ingebouwd 0,96" OLED (Ideaspark) | SDA = GPIO 21, SCL = GPIO 22, adres 0x3C |
 | Optionele pauzeknop | Normaal open contact tussen GPIO 23 en GND |
-| 2x VEVOR OK648 150 mm | 150-1 en 150-2, 12 V DC |
-| 2x VEVOR OK648 300 mm | 300-1 en 300-2, 12 V DC |
+| 3x VEVOR OK648 150 mm | 150-1, 150-2 en 150-3, 12 V DC |
+| 1x VEVOR OK648 300 mm | 300-1, 12 V DC |
 | 8x 5 V relaismodule, 1 kanaal (30 A) | per actuator een OMHOOG- en een OMLAAG-relais |
 | LM2596 of MP1584 step-down converter | 12 V naar 5 V voor de ESP32 en de relaisspoelen |
 | 12 V voeding | moet alle vier de actuatoren aankunnen, met zekering of beveiliging |
@@ -94,10 +96,10 @@ Goed om te weten:
 | Relais 2 | 150-1 (150 mm) | OMLAAG | **GPIO 33** | **zwarte** draad van 150-1 |
 | Relais 3 | 150-2 (150 mm) | OMHOOG | **GPIO 27** | **rode** draad van 150-2 |
 | Relais 4 | 150-2 (150 mm) | OMLAAG | **GPIO 13** | **zwarte** draad van 150-2 |
-| Relais 5 | 300-1 (300 mm) | OMHOOG | **GPIO 25** | **rode** draad van 300-1 |
-| Relais 6 | 300-1 (300 mm) | OMLAAG | **GPIO 26** | **zwarte** draad van 300-1 |
-| Relais 7 | 300-2 (300 mm) | OMHOOG | **GPIO 18** | **rode** draad van 300-2 |
-| Relais 8 | 300-2 (300 mm) | OMLAAG | **GPIO 19** | **zwarte** draad van 300-2 |
+| Relais 5 | 150-3 (150 mm) | OMHOOG | **GPIO 25** | **rode** draad van 150-3 |
+| Relais 6 | 150-3 (150 mm) | OMLAAG | **GPIO 26** | **zwarte** draad van 150-3 |
+| Relais 7 | 300-1 (300 mm) | OMHOOG | **GPIO 18** | **rode** draad van 300-1 |
+| Relais 8 | 300-1 (300 mm) | OMLAAG | **GPIO 19** | **zwarte** draad van 300-1 |
 
 Alle acht de relais: **NO** naar 12 V +, **NC** naar 12 V -, triggerjumper op **L**.
 
@@ -166,10 +168,10 @@ Elke actuator is één regel in de tabel `groups[]` (maximaal 4, want meer past 
 
 ```cpp
 // naam    omhoog omlaag beweging pauze startvertraging
-{ "150-1", 32,    33,    13000,   1000, 0    },
-{ "150-2", 27,    13,    13000,   1000, 7000  },
-{ "300-1", 25,    26,    62000,   1000, 3000  },
-{ "300-2", 18,    19,    62000,   1000, 34000 },
+{ "150-1", 32,    33,    13000,   1000, 0     },
+{ "150-2", 27,    13,    13000,   1000, 9000  },
+{ "150-3", 25,    26,    13000,   1000, 19000 },
+{ "300-1", 18,    19,    62000,   1000, 3000  },
 ```
 
 | Veld | Betekenis |
@@ -180,15 +182,17 @@ Elke actuator is één regel in de tabel `groups[]` (maximaal 4, want meer past 
 | pauze | pauze na elke beweging in ms (minstens 200) |
 | startvertraging | standaardwaarde in ms; de opgeslagen tijden uit de webpagina hebben voorrang |
 
-Bewegingstijden volgens de datasheet:
+### Richttijden voor een volledige slag
 
-| Actuator | Snelheid | Volledige slag | `beweging` |
-|----------|----------|----------------|------------|
-| 150 mm | 14 mm/s | ~11 s | 13000 |
-| 300 mm (1000 N) | 14 mm/s | ~22 s | 24000 |
-| 300 mm (1500 N) | 5 mm/s | 60 s | 62000 |
+Op de telefoon vind je deze richttijden onder **Startvertraging en slagduur per actuator > Welke slagduur past bij mijn actuator?**
 
-De 300 mm-actuatoren staan op 62000 zodat het met beide versies werkt. Meet een echte volledige slag en verlaag hem als je de snelle versie hebt.
+| Actuator | Snelheid | Verwachte tijd per richting | Instelling op telefoon | `beweging` in sketch (ms) |
+|----------|----------|-----------------------------|------------------------|---------------------------|
+| 300 mm snel (1000 N) | 14 mm/s | ~22 s | **24 s** | 24000 |
+| 300 mm langzaam (1500 N) | 5 mm/s | ~60 s | **62 s** | 62000 |
+| 150 mm | 14 mm/s | ~11 s | **13 s** | 13000 |
+
+De standaardinstelling van 62 s voor de 300 mm-actuator is gebaseerd op de langzame uitvoering. Controleer de snelheid op het typeplaatje. Meet onder belasting hoe lang de actuator van eindstop tot eindstop beweegt, zowel omhoog als omlaag. Neem de langste tijd, rond naar boven af en tel er 2 s marge bij op.
 
 Houd bij het afstellen rekening met de toegestane inschakelduur van de OK648 (25 %). Een pauze van 1 s tussen volledige slagen is daarvoor te kort bij continu gebruik. Controleer de specificaties van je uitvoering en pas de pauze in de sketch aan voordat je de wagen langdurig laat draaien.
 

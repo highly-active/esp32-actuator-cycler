@@ -2,8 +2,8 @@
 // Elke actuator beweegt los in een eindeloze in/uit-cyclus:
 //   150-1: 150 mm (relais op GPIO 32 / 33)
 //   150-2: 150 mm (relais op GPIO 27 / 13)
-//   300-1: 300 mm (relais op GPIO 25 / 26)
-//   300-2: 300 mm (relais op GPIO 18 / 19)
+//   150-3: 150 mm (relais op GPIO 25 / 26)
+//   300-1: 300 mm (relais op GPIO 18 / 19)
 // Het ingebouwde OLED-scherm toont per actuator de stand, de resterende tijd en een voortgangsbalk.
 //
 // Bediening met de telefoon: de ESP32 maakt een eigen wifi-netwerk. Verbind daarmee
@@ -41,7 +41,7 @@ const int MAX_MOVE_S = 120;
 //   150 mm @ 14 mm/s ~ 11 s -> 13 s
 //   300 mm @ 14 mm/s ~ 22 s -> 24 s   (1000 N-versie)
 //   300 mm @  5 mm/s = 60 s -> 62 s   (1500 N-versie)
-// De 300 mm staan op 62 s zodat het met beide 300 mm-versies werkt. Meet een echte
+// De 300 mm-actuator staat op 62 s voor de langzame versie. Meet een echte
 // slag en verlaag het als je de snelle versie hebt.
 //
 // De pauze komt na elke beweging (OMHOOG, pauze, OMLAAG, pauze).
@@ -69,10 +69,10 @@ struct Group {
 // 21/22 (OLED) en 34-39 (alleen ingang) worden bewust niet gebruikt.
 Group groups[] = {
   // naam    omhoog omlaag beweging pauze startvertraging
-  { "150-1", 32,    33,    13000,   1000, 0    },
-  { "150-2", 27,    13,    13000,   1000, 7000  },
-  { "300-1", 25,    26,    62000,   1000, 3000  },
-  { "300-2", 18,    19,    62000,   1000, 34000 },
+  { "150-1", 32,    33,    13000,   1000, 0     },
+  { "150-2", 27,    13,    13000,   1000, 9000  },
+  { "150-3", 25,    26,    13000,   1000, 19000 },
+  { "300-1", 18,    19,    62000,   1000, 3000  },
 };
 const int GROUP_COUNT = sizeof(groups) / sizeof(groups[0]);
 
