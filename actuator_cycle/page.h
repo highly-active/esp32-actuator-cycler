@@ -79,6 +79,12 @@ h1 { font-size: 1.5rem; margin: 8px 0 4px; }
 .knop.primair:active { background: var(--accent-donker); }
 .knop.gevaar { background: #e5484d; color: #fff; font-size: 1.3rem; padding: 18px; }
 .knop.gevaar:active { background: #c73b40; }
+.knop:disabled { opacity: 0.5; cursor: not-allowed; }
+details { margin: 18px 0; }
+summary { cursor: pointer; font-weight: 700; }
+#tijden { width: 100%; text-align: center; border-spacing: 4px 8px; }
+#tijden th { font-size: 0.9rem; }
+#tijden input { width: 100%; max-width: 6em; padding: 8px 4px; font-size: 1rem; text-align: center; border: 1px solid var(--rand); border-radius: 6px; }
 .melding { background: #fdecea; color: #b3261e; border-radius: 10px; padding: 12px 14px; margin-bottom: 16px; }
 </style>
 </head>
@@ -89,22 +95,85 @@ h1 { font-size: 1.5rem; margin: 8px 0 4px; }
     <span class="festive-text">Praalwagen</span>
   </div>
   <h1>Actuatoren</h1>
-  <p class="uitleg">Zet een actuator aan of uit. Uitzetten maakt de huidige beweging eerst af. Noodstop stopt alles meteen.</p>
+  <p class="uitleg">Uitzetten maakt de slag af. NOODSTOP stopt alles direct en blijft actief tot je weer aanzet.</p>
   <div id="fout" class="melding" hidden>Geen verbinding met de wagen.</div>
-  <div id="groepen"></div>
-  <button class="knop primair" onclick="stuur('/all?on=1')">Alles aan</button>
+  <div id="pauze" class="melding" role="status" hidden>Pauzeknop ingedrukt. Bij loslaten starten de ingeschakelde actuatoren vanzelf opnieuw.</div>
+  <div id="actieFout" class="melding" role="alert" hidden></div>
   <button class="knop gevaar" onclick="stuur('/stop')">NOODSTOP</button>
+  <details>
+    <summary>Startvertraging en slagduur per actuator</summary>
+    <p class="uitleg">Vul hele seconden in. De startvertraging (0 tot 120) geldt alleen bij de start. De slagduur (1 tot 120) geldt per richting: bijvoorbeeld 13 s omhoog en 13 s omlaag.</p>
+    <form id="offsets">
+      <table id="tijden">
+        <thead><tr><th>Actuator</th><th>Vertraging (s)</th><th>Slagduur (s)</th></tr></thead>
+        <tbody id="tijdvelden"></tbody>
+      </table>
+      <p class="uitleg">Opslaan onderbreekt de beweging. De ingeschakelde actuatoren beginnen opnieuw, eerst omlaag. De tijden blijven bewaard.</p>
+      <button class="knop primair" id="bewaar" disabled>Opslaan en opnieuw starten</button>
+      <p id="resultaat" role="status"></p>
+    </form>
+  </details>
+  <div id="groepen"></div>
+  <button class="knop primair" id="alles" onclick="stuur('/all?on=1')" disabled>Alles aan</button>
 </main>
 <script>
 const NAMEN = { UP: "Omhoog", DOWN: "Omlaag", REST: "Pauze", WAIT: "Start...", OFF: "Uit" };
 
-function stuur(url) {
-  fetch(url, { method: "POST" }).then(laad).catch(() => {});
+const formulier = document.getElementById("offsets");
+const bewaar = document.getElementById("bewaar");
+const resultaat = document.getElementById("resultaat");
+let gewijzigd = false;
+let bezig = false;
+
+async function stuur(url) {
+  const fout = document.getElementById("actieFout");
+  fout.hidden = true;
+  try {
+    const r = await fetch(url, { method: "POST" });
+    if (!r.ok) throw new Error(await r.text());
+    await laad();
+    return true;
+  } catch (e) {
+    fout.textContent = "Opdracht niet bevestigd: " + e.message;
+    fout.hidden = false;
+    return false;
+  }
 }
 
+formulier.oninput = () => {
+  gewijzigd = true;
+  resultaat.textContent = "";
+};
+formulier.onsubmit = async e => {
+  e.preventDefault();
+  if (bezig || bewaar.disabled) return;
+  const tijden = new URLSearchParams();
+  bezig = true;
+  bewaar.disabled = true;
+  for (const input of formulier.querySelectorAll("input")) {
+    tijden.set(input.name, String(input.valueAsNumber));
+    input.disabled = true;
+  }
+  const gelukt = await stuur("/offsets?" + tijden);
+  if (gelukt) gewijzigd = false;
+  resultaat.textContent = gelukt ? "Tijden opgeslagen op de ESP32." : "Opslaan niet bevestigd.";
+  for (const input of formulier.querySelectorAll("input")) input.disabled = false;
+  bezig = false;
+  bewaar.disabled = false;
+};
+
 function teken(d) {
+  document.getElementById("pauze").hidden = !d.paused;
+  document.getElementById("alles").disabled = d.paused;
+  bewaar.disabled = bezig;
   const houder = document.getElementById("groepen");
   if (houder.children.length !== d.groups.length) {
+    document.getElementById("tijdvelden").innerHTML = d.groups.map((g, i) => `
+      <tr>
+        <th scope="row">${g.name}</th>
+        <td><input aria-label="Vertraging ${g.name} in seconden" name="s${i}" type="number" min="0" max="120" step="1" inputmode="numeric" required></td>
+        <td><input aria-label="Slagduur ${g.name} in seconden" name="m${i}" type="number" min="1" max="120" step="1" inputmode="numeric" required></td>
+      </tr>`).join("");
     houder.innerHTML = d.groups.map((g, i) => `
       <div class="groep">
         <div class="groep-kop"><b>${g.name}</b><span class="status" id="s${i}"></span></div>
@@ -114,13 +183,19 @@ function teken(d) {
       </div>`).join("");
   }
   d.groups.forEach((g, i) => {
+    if (!gewijzigd && !bezig) {
+      formulier.elements["s" + i].value = g.offset;
+      formulier.elements["m" + i].value = g.duration;
+    }
     let tekst = NAMEN[g.state] || g.state;
+    if (d.paused && g.on) tekst = "Gepauzeerd";
     if (!g.on && g.state !== "OFF") tekst += " (stopt)";
     document.getElementById("s" + i).textContent = tekst;
     document.getElementById("b" + i).style.width = g.pct + "%";
     document.getElementById("c" + i).textContent = "Cycli: " + g.cycles;
     document.getElementById("t" + i).textContent = g.state === "OFF" ? "" : "nog " + g.left + " s";
     const k = document.getElementById("k" + i);
+    k.disabled = d.paused && !g.on;
     k.className = "knop toggle " + (g.on ? "aan" : "uit");
     k.textContent = g.on ? "Aan - tik om uit te zetten" : "Uit - tik om aan te zetten";
     k.onclick = () => stuur("/set?g=" + i + "&on=" + (g.on ? 0 : 1));

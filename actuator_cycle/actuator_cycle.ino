@@ -15,6 +15,8 @@
 #include <Wire.h>
 #include <WiFi.h>
 #include <WebServer.h>
+#include <Preferences.h>
+#include <mutex>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 #include "page.h"
@@ -30,12 +32,12 @@
 const char* WIFI_NAAM       = "Gabbepappers-Wagen";
 const char* WIFI_WACHTWOORD = "gabbepap";
 
-// true  = alle actuatoren starten bij het aanzetten (de wagen werkt ook zonder telefoon)
-// false = actuatoren wachten tot ze met de telefoon aangezet worden
-const bool START_AAN = true;
+const int PAUSE_PIN = 23;  // normaal open drukknop naar GND
+const int MAX_OFFSET_S = 120;
+const int MAX_MOVE_S = 120;
 
 // Bewegingstijd = volledige slag / snelheid, plus ~2 s extra zodat elke actuator
-// altijd zijn eindstop haalt (zo blijven de twee van dezelfde lengte gelijk lopen).
+// zijn eindstop haalt.
 //   150 mm @ 14 mm/s ~ 11 s -> 13 s
 //   300 mm @ 14 mm/s ~ 22 s -> 24 s   (1000 N-versie)
 //   300 mm @  5 mm/s = 60 s -> 62 s   (1500 N-versie)
@@ -68,15 +70,22 @@ struct Group {
 Group groups[] = {
   // naam    omhoog omlaag beweging pauze startvertraging
   { "150-1", 32,    33,    13000,   1000, 0    },
-  { "150-2", 27,    13,    13000,   1000, 0    },
-  // 1 s later starten, zodat niet alle actuatoren tegelijk hun startstroom trekken
-  { "300-1", 25,    26,    62000,   1000, 1000 },
-  { "300-2", 18,    19,    62000,   1000, 1000 },
+  { "150-2", 27,    13,    13000,   1000, 7000  },
+  { "300-1", 25,    26,    62000,   1000, 3000  },
+  { "300-2", 18,    19,    62000,   1000, 34000 },
 };
 const int GROUP_COUNT = sizeof(groups) / sizeof(groups[0]);
 
-// Minimale tijd met beide relais uit voordat een gestopte actuator weer start
+struct Timings {
+  uint8_t offsetS[GROUP_COUNT];  // De vorige versie bewaarde alleen deze vier bytes.
+  uint8_t moveS[GROUP_COUNT];
+};
+
 const unsigned long RELAY_GAP_MS = 200;
+std::mutex motionMutex;
+bool buttonHeld = false;
+Preferences settings;
+bool storageReady = false;
 
 Adafruit_SSD1306 display(128, 64, &Wire, OLED_RST);
 WebServer server(80);
@@ -108,7 +117,7 @@ bool isMoving(const Group &g) {
 
 unsigned long stateLength(const Group &g) {
   switch (g.state) {
-    case STARTING:    return g.startDelayMs;
+    case STARTING:    return RELAY_GAP_MS + g.startDelayMs;
     case MOVING_UP:
     case MOVING_DOWN: return g.moveMs;
     case STOPPED:     return 0;
@@ -120,7 +129,7 @@ void updateGroup(Group &g) {
   unsigned long inState = millis() - g.stateStart;
 
   if (g.state == STOPPED) {
-    if (g.enabled && inState >= RELAY_GAP_MS) enterState(g, g.resumeMove);
+    if (g.enabled) enterState(g, STARTING);
     return;
   }
   // Uitgezet: een lopende beweging wordt eerst afgemaakt, een pauze of startwacht stopt meteen
@@ -131,9 +140,8 @@ void updateGroup(Group &g) {
   if (inState < stateLength(g)) return;
 
   switch (g.state) {
-    // Begin met omlaag, zodat alle actuatoren vanaf hetzelfde eind starten
     case STARTING:
-      enterState(g, MOVING_DOWN);
+      enterState(g, g.resumeMove);
       break;
     case MOVING_UP:
       g.cycles++;
@@ -153,14 +161,80 @@ void updateGroup(Group &g) {
   }
 }
 
-// Noodstop: alle relais meteen uit. De volgende start gaat OMLAAG, zodat elke
-// actuator weer tegen de eindstop komt en ze weer gelijk lopen.
-void stopAll() {
-  for (int i = 0; i < GROUP_COUNT; i++) {
-    groups[i].enabled = false;
-    groups[i].resumeMove = MOVING_DOWN;
-    enterState(groups[i], STOPPED);
+void stopAll(bool disable) {
+  for (Group &g : groups) {
+    if (disable) g.enabled = false;
+    g.resumeMove = MOVING_DOWN;
+    enterState(g, STOPPED);
   }
+}
+
+void updateMotion() {
+  static unsigned long lastPressed = 0;
+  std::lock_guard<std::mutex> lock(motionMutex);
+  if (digitalRead(PAUSE_PIN) == LOW) {
+    if (!buttonHeld) stopAll(false);
+    buttonHeld = true;
+    lastPressed = millis();
+    return;
+  }
+  // Meteen stoppen bij indrukken, alleen het loslaten ontdenderen.
+  if (buttonHeld && millis() - lastPressed < 50) return;
+  buttonHeld = false;
+  for (Group &g : groups) updateGroup(g);
+}
+
+// Geen netwerkverkeer, flashopslag of schermupdates in de relaisbesturing.
+void motionTask(void *) {
+  for (;;) {
+    updateMotion();
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+}
+
+bool snapshot(Group *copy) {
+  std::lock_guard<std::mutex> lock(motionMutex);
+  memcpy(copy, groups, sizeof(groups));
+  return buttonHeld;
+}
+
+Timings currentTimings() {
+  std::lock_guard<std::mutex> lock(motionMutex);
+  Timings times;
+  for (int i = 0; i < GROUP_COUNT; i++) {
+    times.offsetS[i] = groups[i].startDelayMs / 1000;
+    times.moveS[i] = groups[i].moveMs / 1000;
+  }
+  return times;
+}
+
+void applyTimings(const Timings &times) {
+  for (int i = 0; i < GROUP_COUNT; i++) {
+    groups[i].startDelayMs = times.offsetS[i] * 1000UL;
+    groups[i].moveMs = times.moveS[i] * 1000UL;
+  }
+}
+
+void loadTimings() {
+  storageReady = settings.begin("actuator", false);
+  if (!storageReady) {
+    Serial.println("Opslag niet beschikbaar - standaardtijden actief");
+    return;
+  }
+  if (!settings.isKey("offsets")) return;
+  Timings times = currentTimings();
+  size_t size = settings.getBytes("offsets", &times, sizeof(times));
+  if (size != sizeof(times.offsetS) && size != sizeof(times)) {
+    Serial.println("Leesfout - standaardtijden actief");
+    return;
+  }
+  for (int i = 0; i < GROUP_COUNT; i++) {
+    if (times.offsetS[i] > MAX_OFFSET_S || times.moveS[i] < 1 || times.moveS[i] > MAX_MOVE_S) {
+      Serial.println("Ongeldige tijden - standaardtijden actief");
+      return;
+    }
+  }
+  applyTimings(times);
 }
 
 // Vaste code voor de webpagina (die vertaalt hem zelf)
@@ -187,9 +261,12 @@ const char* stateLabel(const Group &g) {
 
 // ---------- WEB ----------
 void handleStatus() {
-  String json = "{\"clients\":" + String(WiFi.softAPgetStationNum()) + ",\"groups\":[";
+  Group current[GROUP_COUNT];
+  bool paused = snapshot(current);
+  String json = "{\"clients\":" + String(WiFi.softAPgetStationNum());
+  json += ",\"paused\":" + String(paused ? "true" : "false") + ",\"groups\":[";
   for (int i = 0; i < GROUP_COUNT; i++) {
-    const Group &g = groups[i];
+    const Group &g = current[i];
     unsigned long len = stateLength(g);
     unsigned long elapsed = millis() - g.stateStart;
     if (elapsed > len) elapsed = len;
@@ -201,36 +278,92 @@ void handleStatus() {
     json += ",\"state\":\"" + String(stateCode(g)) + "\"";
     json += ",\"left\":" + String(left);
     json += ",\"pct\":" + String(pct);
+    json += ",\"offset\":" + String(g.startDelayMs / 1000);
+    json += ",\"duration\":" + String(g.moveMs / 1000);
     json += ",\"cycles\":" + String(g.cycles) + "}";
   }
   json += "]}";
   server.send(200, "application/json", json);
 }
 
+void setEnabled(int index) {
+  bool on = server.arg("on") == "1";
+  bool blocked;
+  {
+    std::lock_guard<std::mutex> lock(motionMutex);
+    blocked = on && (buttonHeld || digitalRead(PAUSE_PIN) == LOW);
+    if (!blocked) {
+      for (int i = 0; i < GROUP_COUNT; i++) {
+        if (index == -1 || index == i) groups[i].enabled = on;
+      }
+    }
+  }
+  if (blocked) server.send(409, "text/plain", "Fysieke pauzeknop ingedrukt");
+  else server.send(200, "text/plain", "ok");
+}
+
 void handleSet() {
-  int i = server.arg("g").toInt();
-  if (!server.hasArg("g") || i < 0 || i >= GROUP_COUNT) {
+  String id = server.arg("g");
+  int i = id.toInt();
+  if (id != String(i) || i < 0 || i >= GROUP_COUNT) {
     server.send(400, "text/plain", "onbekende actuator");
     return;
   }
-  groups[i].enabled = server.arg("on") == "1";
-  server.send(200, "text/plain", "ok");
+  setEnabled(i);
 }
 
 void handleAll() {
-  bool on = server.arg("on") == "1";
-  for (int i = 0; i < GROUP_COUNT; i++) groups[i].enabled = on;
+  setEnabled(-1);
+}
+
+bool readSeconds(const String &name, int minimum, int maximum, uint8_t &seconds) {
+  String value = server.arg(name);
+  long s = value.toInt();
+  if (s < minimum || s > maximum || value != String(s)) return false;
+  seconds = s;
+  return true;
+}
+
+void handleTimings() {
+  Timings times = currentTimings();
+  // Een nog geopende oude webpagina stuurt alleen de startvertragingen.
+  bool hasDurations = false;
+  for (int i = 0; i < GROUP_COUNT; i++) {
+    if (server.hasArg("m" + String(i))) hasDurations = true;
+  }
+  for (int i = 0; i < GROUP_COUNT; i++) {
+    if (!readSeconds("s" + String(i), 0, MAX_OFFSET_S, times.offsetS[i]) ||
+        (hasDurations && !readSeconds("m" + String(i), 1, MAX_MOVE_S, times.moveS[i]))) {
+      server.send(400, "text/plain", "Vul hele seconden in: startvertraging 0 tot 120, slagduur 1 tot 120.");
+      return;
+    }
+  }
+  if (!storageReady || settings.putBytes("offsets", &times, sizeof(times)) != sizeof(times)) {
+    server.send(500, "text/plain", "Opslaan mislukt. De oude tijden blijven actief.");
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(motionMutex);
+    applyTimings(times);
+    stopAll(false);
+  }
   server.send(200, "text/plain", "ok");
 }
 
 void handleStop() {
-  stopAll();
+  {
+    std::lock_guard<std::mutex> lock(motionMutex);
+    stopAll(true);
+  }
   server.send(200, "text/plain", "ok");
 }
 
 void setupWeb() {
   WiFi.mode(WIFI_AP);
-  WiFi.softAP(WIFI_NAAM, WIFI_WACHTWOORD);
+  if (!WiFi.softAP(WIFI_NAAM, WIFI_WACHTWOORD)) {
+    Serial.println("Wifi starten mislukt - actuatoren werken zonder telefoon");
+    return;
+  }
 
   server.on("/", HTTP_GET, []() { server.send_P(200, "text/html", PAGE_HTML); });
   server.on("/logo.png", HTTP_GET, []() {
@@ -240,6 +373,7 @@ void setupWeb() {
   server.on("/status", HTTP_GET, handleStatus);
   server.on("/set", HTTP_POST, handleSet);
   server.on("/all", HTTP_POST, handleAll);
+  server.on("/offsets", HTTP_POST, handleTimings);
   server.on("/stop", HTTP_POST, handleStop);
   server.onNotFound([]() { server.send(404, "text/plain", "niet gevonden"); });
   server.begin();
@@ -275,33 +409,43 @@ void drawGroup(const Group &g, int y) {
 }
 
 void drawScreen() {
+  Group current[GROUP_COUNT];
+  bool paused = snapshot(current);
   display.clearDisplay();
   display.setTextColor(SSD1306_WHITE);
   display.setTextSize(1);
 
   // Gele band (y 0-15): aantal cycli per actuator ("12/12/3/3") en aantal verbonden telefoons
   display.setCursor(0, 4);
-  for (int i = 0; i < GROUP_COUNT; i++) {
-    if (i) display.print("/");
-    display.print(groups[i].cycles);
+  if (paused) {
+    display.print("KNOP: PAUZE");
+  } else {
+    for (int i = 0; i < GROUP_COUNT; i++) {
+      if (i) display.print("/");
+      display.print(current[i].cycles);
+    }
   }
   String w = "WiFi " + String(WiFi.softAPgetStationNum());
   display.setCursor(128 - 6 * w.length(), 4);
   display.print(w);
 
   // Blauwe deel (y 16-63): 4 regels van 12 px, elk met tekst + balk
-  for (int i = 0; i < GROUP_COUNT && i < 4; i++) drawGroup(groups[i], 16 + 12 * i);
+  for (int i = 0; i < GROUP_COUNT && i < 4; i++) drawGroup(current[i], 16 + 12 * i);
 
   display.display();
 }
 
 void setup() {
-  for (int i = 0; i < GROUP_COUNT; i++) {
-    setRelay(groups[i].pinUp, false);
-    setRelay(groups[i].pinDown, false);
-  }
+  pinMode(PAUSE_PIN, INPUT_PULLUP);
+  stopAll(false);
 
   Serial.begin(115200);
+  loadTimings();
+  for (Group &g : groups) g.enabled = true;
+  if (xTaskCreate(motionTask, "actuatoren", 4096, nullptr, 2, nullptr) != pdPASS) {
+    Serial.println("Fout: relaisbesturing niet gestart - alle relais blijven uit");
+    for (;;) delay(1000);
+  }
 
   Wire.begin(OLED_SDA, OLED_SCL);
   if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
@@ -314,17 +458,10 @@ void setup() {
   Serial.print("  pagina: http://");
   Serial.println(WiFi.softAPIP());
 
-  for (int i = 0; i < GROUP_COUNT; i++) {
-    groups[i].cycles = 0;
-    groups[i].enabled = START_AAN;
-    groups[i].resumeMove = MOVING_DOWN;
-    enterState(groups[i], STARTING);
-  }
 }
 
 void loop() {
   server.handleClient();
-  for (int i = 0; i < GROUP_COUNT; i++) updateGroup(groups[i]);
 
   static unsigned long lastDraw = 0;
   if (millis() - lastDraw > 200) {

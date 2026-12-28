@@ -5,18 +5,51 @@ ESP32-sketch voor de praalwagen van **C.V. De Gabbepappers**. Hij stuurt vier 12
 - **150-1** en **150-2:** 150 mm
 - **300-1** en **300-2:** 300 mm
 
-Elke actuator heeft een eigen cyclus: OMHOOG, pauze, OMLAAG, pauze, opnieuw.
+Elke actuator begint met OMLAAG, daarna steeds pauze, OMHOOG, pauze, OMLAAG.
 
 ## Functies
 
 - Vier onafhankelijke actuatoren, elk met een eigen bewegingstijd en pauze
-- Elke beweging loopt tot de eindstop, zodat actuatoren met dezelfde instellingen gelijk blijven lopen
-- De 300 mm-actuatoren starten 1 s na de 150 mm-actuatoren, zodat niet alle vier tegelijk hun startstroom trekken
-- **Bediening met de telefoon via wifi** (zie hieronder): per actuator aan/uit, "Alles aan" en een noodstop
+- Start vanzelf zonder telefoon of werkende wifi, tenzij de fysieke pauzeknop is ingedrukt
+- De vier actuatoren starten gespreid. De ESP32 bewaart de ingestelde startvertragingen en slagduren bij stroomuitval
+- **Bediening met de telefoon via wifi**: per actuator aan/uit, startvertraging en slagduur, "Alles aan" en een softwarestop
 - OLED-scherm (SSD1306, 128x64):
   - gele band: aantal cycli per actuator (`12/12/3/3`) en het aantal verbonden telefoons (`WiFi 1`)
   - blauwe deel: per actuator een regel met OMHOOG / OMLAAG / PAUZE / UIT, een pijltje, de resterende seconden en een dunne voortgangsbalk
-- Alle relais staan uit bij het opstarten
+- Alle relais zijn eerst uit. Na een korte schakelpauze van 200 ms en de ingestelde vertraging start elke actuator
+
+## Fysieke pauzeknop (optioneel)
+
+Gebruik een **normaal open** drukknop (NO, maakcontact) zonder eigen spanning. Sluit hem spanningsloos aan:
+
+```text
+ESP32 GPIO 23  -------- NO   [ drukknop ]   COM -------- ESP32 GND
+```
+
+- Niets anders aansluiten op dit contact: **geen 5 V of 12 V**. De interne pull-up van de ESP32 houdt de ingang hoog als de knop los is of ontbreekt.
+- **Ingedrukt:** GPIO 23 wordt laag. Alle acht relais gaan uit zonder de slag af te maken. Ook bij inschakelen met de knop ingedrukt blijft alles stil. Het scherm toont `KNOP: PAUZE`. De website kan de knop niet overbruggen.
+- **Losgelaten:** na 50 ms stabiel los starten alleen de ingeschakelde actuatoren automatisch opnieuw met hun eigen vertraging, eerst OMLAAG. Een softwarestop via de telefoon blijft gelden tot je weer aanzet of de ESP32 opnieuw opstart.
+- Houd de twee draden bij elkaar, liefst getwist en weg van de motorkabels. Bij een lange kabel kan een extra weerstand van 4,7 kΩ tussen GPIO 23 en **3,3 V** bij de ESP32 helpen tegen storingen.
+
+**Dit is geen veiligheidsnoodstop.** Een kabelbreuk werkt als loslaten: de wagen kan vanzelf gaan bewegen. Gebruik voor personenveiligheid een onafhankelijke, vergrendelende noodstop die de aandrijving veilig uitschakelt en niet automatisch herstart na ontgrendelen.
+
+Test eerst met de motorvoeding los: aanzetten met de knop ingedrukt (alle relais uit), loslaten (gespreide start), indrukken tijdens een slag (alle relais uit) en `NOODSTOP` op de telefoon tijdens het indrukken (na loslaten blijft alles uit).
+
+## Startvertraging en slagduur per actuator
+
+Open op de telefoon **Startvertraging en slagduur per actuator**. Vul hele seconden in. Dit zijn de standaardwaarden:
+
+| Actuator | Startvertraging (0-120 s) | Slagduur per richting (1-120 s) |
+|----------|---------------------------|--------------------------------|
+| 150-1 | 0 s | 13 s |
+| 150-2 | 7 s | 13 s |
+| 300-1 | 3 s | 62 s |
+| 300-2 | 34 s | 62 s |
+
+- **Startvertraging:** eenmalig vanaf hetzelfde startmoment, niet vanaf de vorige actuator. Standaard zit er ongeveer een kwart cyclus verschil binnen elk paar. Bij verschillende slagduren verschuift dat verschil tijdens het draaien.
+- **Slagduur:** hoe lang het relais per richting aanstaat. Bij 13 s duurt een cyclus 28 s: 13 s omlaag, 1 s pauze, 13 s omhoog en 1 s pauze. De motorsnelheid verandert niet. Meet de slag onder belasting: bij een te korte tijd haalt de actuator mogelijk zijn eindstop niet. De ESP32 meet de positie niet.
+
+Tik op **Opslaan en opnieuw starten**. Dit onderbreekt de bewegingen en start de ingeschakelde actuatoren opnieuw volgens de nieuwe tijden. Uitgeschakelde actuatoren blijven uit. Alleen de tijden worden bewaard: na stroomuitval staan alle vier weer aan, tenzij de pauzeknop ze tegenhoudt.
 
 ## Bediening met de telefoon
 
@@ -30,16 +63,15 @@ Op de pagina zie je per actuator de stand, een voortgangsbalk en het aantal cycl
 
 | Knop | Wat er gebeurt |
 |------|----------------|
-| Actuator aan/uit | Uitzetten maakt de huidige beweging eerst af en stopt dan. Weer aanzetten gaat verder met de volgende beweging. |
-| Alles aan | Zet alle actuatoren aan. |
-| NOODSTOP | Zet alle relais meteen uit, midden in een beweging. Na het weer aanzetten gaat elke actuator eerst OMLAAG, zodat ze weer gelijk lopen. |
+| Actuator aan/uit | Uitzetten maakt de huidige beweging eerst af en stopt dan. Weer aanzetten gaat na de eigen startvertraging verder met de volgende beweging. |
+| Alles aan | Zet alle actuatoren aan. Al draaiende actuatoren blijven doorlopen. |
+| NOODSTOP | Softwarestop: bij ontvangst gaan alle relais uit, ook midden in een beweging. Na opnieuw aanzetten begint elke actuator met zijn eigen vertraging, eerst OMLAAG. |
 
 Goed om te weten:
 
 - Je telefoon kan melden dat het netwerk "geen internet" heeft. Kies dan om toch verbonden te blijven.
 - Het bereik is ongeveer 10-30 m, minder door mensen en metaal heen.
 - Valt de telefoon weg, dan gaat de wagen gewoon door met wat hij aan het doen was.
-- Bij het aanzetten van de wagen starten alle actuatoren vanzelf (`START_AAN = true`). Zet dit op `false` als ze moeten wachten tot je ze met de telefoon aanzet.
 - **Verander het wachtwoord** in `WIFI_WACHTWOORD` voor de optocht. Deze repository is openbaar, dus iedereen kan het standaardwachtwoord lezen.
 
 ## Hardware
@@ -47,6 +79,7 @@ Goed om te weten:
 | Onderdeel | Opmerkingen |
 |-----------|-------------|
 | ESP32 met ingebouwd 0,96" OLED (Ideaspark) | SDA = GPIO 21, SCL = GPIO 22, adres 0x3C |
+| Optionele pauzeknop | Normaal open contact tussen GPIO 23 en GND |
 | 2x VEVOR OK648 150 mm | 150-1 en 150-2, 12 V DC |
 | 2x VEVOR OK648 300 mm | 300-1 en 300-2, 12 V DC |
 | 8x 5 V relaismodule, 1 kanaal (30 A) | per actuator een OMHOOG- en een OMLAAG-relais |
@@ -127,25 +160,25 @@ Bovenaan de sketch:
 | Instelling | Betekenis |
 |------------|-----------|
 | `WIFI_NAAM`, `WIFI_WACHTWOORD` | naam en wachtwoord (minstens 8 tekens) van het wifi-netwerk |
-| `START_AAN` | `true` = actuatoren starten vanzelf bij het aanzetten, `false` = wachten op de telefoon |
+| `PAUSE_PIN` | GPIO 23, interne pull-up, laag bij indrukken |
 
 Elke actuator is één regel in de tabel `groups[]` (maximaal 4, want meer past niet op het OLED-scherm):
 
 ```cpp
 // naam    omhoog omlaag beweging pauze startvertraging
 { "150-1", 32,    33,    13000,   1000, 0    },
-{ "150-2", 27,    13,    13000,   1000, 0    },
-{ "300-1", 25,    26,    62000,   1000, 1000 },
-{ "300-2", 18,    19,    62000,   1000, 1000 },
+{ "150-2", 27,    13,    13000,   1000, 7000  },
+{ "300-1", 25,    26,    62000,   1000, 3000  },
+{ "300-2", 18,    19,    62000,   1000, 34000 },
 ```
 
 | Veld | Betekenis |
 |------|-----------|
 | naam | maximaal 6 tekens, anders past de regel niet op het OLED-scherm |
 | omhoog, omlaag | pinnen naar de relais |
-| beweging | tijd per beweging in ms: volledige slag plus ongeveer 2 s, zodat de actuator altijd zijn eindstop haalt |
+| beweging | standaardduur per slag in ms; de opgeslagen slagduur uit de webpagina heeft voorrang |
 | pauze | pauze na elke beweging in ms (minstens 200) |
-| startvertraging | wachttijd voor de eerste beweging in ms |
+| startvertraging | standaardwaarde in ms; de opgeslagen tijden uit de webpagina hebben voorrang |
 
 Bewegingstijden volgens de datasheet:
 
@@ -157,7 +190,7 @@ Bewegingstijden volgens de datasheet:
 
 De 300 mm-actuatoren staan op 62000 zodat het met beide versies werkt. Meet een echte volledige slag en verlaag hem als je de snelle versie hebt.
 
-De OK648 is gemaakt voor een inschakelduur van 25 %. Met een korte pauze draaien de actuatoren het grootste deel van de tijd, dus voel tijdens lange ritten aan hun temperatuur en maak de pauze langer als ze te heet worden om vast te houden.
+Houd bij het afstellen rekening met de toegestane inschakelduur van de OK648 (25 %). Een pauze van 1 s tussen volledige slagen is daarvoor te kort bij continu gebruik. Controleer de specificaties van je uitvoering en pas de pauze in de sketch aan voordat je de wagen langdurig laat draaien.
 
 ## Veiligheid
 
