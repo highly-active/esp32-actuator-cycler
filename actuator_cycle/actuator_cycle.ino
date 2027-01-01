@@ -4,35 +4,25 @@
 //   150-2: 150 mm (relais op GPIO 27 / 13)
 //   150-3: 150 mm (relais op GPIO 25 / 26)
 //   300-1: 300 mm (relais op GPIO 18 / 19)
-// Het ingebouwde OLED-scherm toont per actuator de stand, de resterende tijd en een voortgangsbalk.
+// Sloebers: de standen zijn op de telefoon te zien, zonder ingebouwd scherm.
 //
 // Bediening met de telefoon: de ESP32 maakt een eigen wifi-netwerk. Verbind daarmee
 // en open http://192.168.4.1 om elke actuator aan/uit te zetten of alles te stoppen.
 //
-// Bibliotheken (Arduino IDE > Library Manager): "Adafruit SSD1306" + "Adafruit GFX Library"
 // WiFi, WebServer en Update zitten in het ESP32-boardpakket (3.3.12).
 
-#include <Wire.h>
 #include <WiFi.h>
 #include <WebServer.h>
 #include <Update.h>
-#include <esp_random.h>
 #include <Preferences.h>
 #include <mutex>
-#include <Adafruit_GFX.h>
-#include <Adafruit_SSD1306.h>
 #include "page.h"
 #include "logo.h"
-
-// Board: Ideaspark ESP32 met 0,96" OLED (SSD1306, I2C-adres 0x3C)
-#define OLED_SDA 21
-#define OLED_SCL 22
-#define OLED_RST -1
+#include "sloebers_wifi.h"
 
 // ---------- INSTELLINGEN ----------
-// Wifi-netwerk van de ESP32. Het wachtwoord moet minstens 8 tekens zijn.
-const char* WIFI_NAAM       = "Gabbepappers-Wagen";
-const char* WIFI_WACHTWOORD = "gabbepap";
+// Het wachtwoord staat alleen lokaal in sloebers_wifi.h.
+const char* WIFI_NAAM       = "Sloebers-Wagen";
 
 const int PAUSE_PIN = 23;  // normaal open drukknop naar GND
 const int MAX_OFFSET_S = 120;
@@ -53,7 +43,7 @@ enum State { STARTING, MOVING_UP, REST_AFTER_UP, MOVING_DOWN, REST_AFTER_DOWN, S
 
 // Eén Group per actuator
 struct Group {
-  const char*   name;      // max. 6 tekens, anders past de regel niet op het OLED
+  const char*   name;
   int           pinUp;     // relais IN -> rode draad van de actuator
   int           pinDown;   // relais IN -> zwarte draad van de actuator
   unsigned long moveMs;
@@ -68,7 +58,7 @@ struct Group {
 };
 
 // GPIO 0, 2, 5, 12 en 15 (opstartpinnen), 6-11 (flash), 14 (pulst bij opstarten),
-// 21/22 (OLED) en 34-39 (alleen ingang) worden bewust niet gebruikt.
+// 21/22 en 34-39 (alleen ingang) worden bewust niet gebruikt.
 Group groups[] = {
   // naam    omhoog omlaag beweging pauze startvertraging
   { "150-1", 32,    33,    13000,   1000, 0     },
@@ -89,9 +79,8 @@ bool buttonHeld = false;
 Preferences settings;
 bool storageReady = false;
 
-Adafruit_SSD1306 display(128, 64, &Wire, OLED_RST);
 WebServer server(80);
-String otaCode;
+bool otaArmed = false;
 unsigned long otaIssuedMs = 0;
 const unsigned long OTA_WINDOW_MS = 120000;
 const char *otaError = nullptr;
@@ -254,21 +243,10 @@ const char* stateCode(const Group &g) {
   }
 }
 
-// Tekst op het OLED-scherm
-const char* stateLabel(const Group &g) {
-  switch (g.state) {
-    case MOVING_UP:   return "OMHOOG";
-    case MOVING_DOWN: return "OMLAAG";
-    case STARTING:    return "START";
-    case STOPPED:     return "UIT";
-    default:          return "PAUZE";
-  }
-}
-
 // ---------- WEB ----------
 bool otaReady() {
-  if (millis() - otaIssuedMs >= OTA_WINDOW_MS) otaCode = "";
-  return !otaCode.isEmpty();
+  if (millis() - otaIssuedMs >= OTA_WINDOW_MS) otaArmed = false;
+  return otaArmed;
 }
 
 void handleStatus() {
@@ -305,7 +283,7 @@ void setEnabled(int index) {
     std::lock_guard<std::mutex> lock(motionMutex);
     blocked = on && (buttonHeld || digitalRead(PAUSE_PIN) == LOW);
     if (!blocked) {
-      if (on) otaCode = "";
+      if (on) otaArmed = false;
       for (int i = 0; i < GROUP_COUNT; i++) {
         if (index == -1 || index == i) groups[i].enabled = on;
       }
@@ -368,22 +346,21 @@ void handleStop() {
     std::lock_guard<std::mutex> lock(motionMutex);
     stopAll(true);
   }
-  otaCode = String(10000000UL + esp_random() % 90000000UL);
   otaIssuedMs = millis();
+  otaArmed = true;
   server.send(200, "text/plain", "ok");
 }
 
-// WebServer verwerkt de hele upload synchroon. Alleen een webstop geeft een
-// code; loslaten van de pauzeknop kan de uitgeschakelde motoren niet starten.
+// Alleen NOODSTOP opent het uploadvenster. De fysieke pauzeknop is niet voldoende.
 void receiveFirmware() {
   if (!server.hasRaw()) return;
   HTTPRaw &chunk = server.raw();
   if (chunk.status == RAW_START) {
     otaError = nullptr;
-    bool allowed = otaReady() && server.header("X-OTA-Code") == otaCode;
-    otaCode = "";
+    bool allowed = otaReady();
+    otaArmed = false;
     if (!allowed) {
-      otaError = "Code onjuist of verlopen. Tik opnieuw op NOODSTOP.";
+      otaError = "Tik eerst op NOODSTOP en start de upload binnen 2 minuten.";
       return;
     }
     int bytes = server.clientContentLength();
@@ -395,10 +372,6 @@ void receiveFirmware() {
       otaError = Update.hasError() ? Update.errorString() : "Kan de firmware-update niet starten.";
       return;
     }
-    display.clearDisplay();
-    display.setCursor(0, 4);
-    display.print("UPDATE - NIET UIT");
-    display.display();
   } else if (chunk.status == RAW_ABORTED) {
     if (Update.isRunning()) Update.abort();
     Serial.println("Firmware-upload afgebroken");
@@ -434,8 +407,8 @@ void setupWeb() {
     return;
   }
 
-  const char *headers[] = {"X-OTA-Code", "Content-Type"};
-  server.collectHeaders(headers, 2);
+  const char *headers[] = {"Content-Type"};
+  server.collectHeaders(headers, 1);
   server.on("/", HTTP_GET, []() { server.send_P(200, "text/html", PAGE_HTML); });
   server.on("/logo.png", HTTP_GET, []() {
     server.sendHeader("Cache-Control", "max-age=86400");
@@ -451,65 +424,6 @@ void setupWeb() {
   server.begin();
 }
 
-// ---------- OLED ----------
-// Eén regel van 12 px per actuator in het blauwe deel: "150-1 OMHOOG ^  11s" + dunne voortgangsbalk
-void drawGroup(const Group &g, int y) {
-  unsigned long len = stateLength(g);
-  unsigned long elapsed = millis() - g.stateStart;
-  if (elapsed > len) elapsed = len;
-  unsigned long left = (len - elapsed + 999) / 1000;
-
-  display.setCursor(0, y);
-  display.print(g.name);
-  display.print(" ");
-  display.print(stateLabel(g));
-
-  // Pijltje voor de richting
-  int ax = 82;
-  if (g.state == MOVING_UP)   display.fillTriangle(ax, y + 6, ax + 6, y + 6, ax + 3, y, SSD1306_WHITE);
-  if (g.state == MOVING_DOWN) display.fillTriangle(ax, y, ax + 6, y, ax + 3, y + 6, SSD1306_WHITE);
-
-  // Rechts: resterende seconden, of "stopt" als een uitgezette actuator zijn beweging afmaakt
-  String t = g.state == STOPPED ? "" : (g.enabled ? String(left) + "s" : String("stopt"));
-  display.setCursor(128 - 6 * t.length(), y);
-  display.print(t);
-
-  // Balk van 3 px hoog: dunne lijn als spoor, dikke lijn als voortgang
-  int w = len ? (int)(128UL * elapsed / len) : 0;
-  display.drawFastHLine(0, y + 10, 128, SSD1306_WHITE);
-  display.fillRect(0, y + 9, w, 3, SSD1306_WHITE);
-}
-
-void drawScreen() {
-  Group current[GROUP_COUNT];
-  bool paused = snapshot(current);
-  display.clearDisplay();
-  display.setTextColor(SSD1306_WHITE);
-  display.setTextSize(1);
-
-  // Gele band (y 0-15): aantal cycli per actuator ("12/12/3/3") en aantal verbonden telefoons
-  display.setCursor(0, 4);
-  if (otaReady()) {
-    display.print("OTA:");
-    display.print(otaCode);
-  } else if (paused) {
-    display.print("KNOP: PAUZE");
-  } else {
-    for (int i = 0; i < GROUP_COUNT; i++) {
-      if (i) display.print("/");
-      display.print(current[i].cycles);
-    }
-  }
-  String w = "WiFi " + String(WiFi.softAPgetStationNum());
-  display.setCursor(128 - 6 * w.length(), 4);
-  display.print(w);
-
-  // Blauwe deel (y 16-63): 4 regels van 12 px, elk met tekst + balk
-  for (int i = 0; i < GROUP_COUNT && i < 4; i++) drawGroup(current[i], 16 + 12 * i);
-
-  display.display();
-}
-
 void setup() {
   pinMode(PAUSE_PIN, INPUT_PULLUP);
   stopAll(false);
@@ -522,25 +436,13 @@ void setup() {
     for (;;) delay(1000);
   }
 
-  Wire.begin(OLED_SDA, OLED_SCL);
-  if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
-    Serial.println("OLED niet gevonden - controleer de boardkeuze");
-  }
-
   setupWeb();
   Serial.print("Wifi: ");
   Serial.print(WIFI_NAAM);
   Serial.print("  pagina: http://");
   Serial.println(WiFi.softAPIP());
-
 }
 
 void loop() {
   server.handleClient();
-
-  static unsigned long lastDraw = 0;
-  if (millis() - lastDraw > 200) {
-    lastDraw = millis();
-    drawScreen();
-  }
 }

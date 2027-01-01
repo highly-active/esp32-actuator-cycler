@@ -1,6 +1,6 @@
 # esp32-actuator-cycler
 
-ESP32-sketch voor de praalwagen van **C.V. De Gabbepappers**. Hij stuurt vier 12 V lineaire actuatoren (VEVOR OK648) elk via een eigen paar relais aan en laat elke actuator eindeloos op en neer gaan. Het ingebouwde OLED-scherm toont de stand van alle vier, en met je telefoon kun je elke actuator los aan- of uitzetten.
+ESP32-sketch voor de praalwagen van **Sloebers**, gemaakt door **C.V. De Gabbepappers**. Deze versie werkt zonder scherm. Hij stuurt vier 12 V lineaire actuatoren (VEVOR OK648) elk via een eigen paar relais aan. Op de telefoon zie je de stand van alle vier en kun je ze los aan- of uitzetten.
 
 - **150-1**, **150-2** en **150-3:** 150 mm
 - **300-1:** 300 mm
@@ -13,10 +13,7 @@ Elke actuator begint met OMLAAG, daarna steeds pauze, OMHOOG, pauze, OMLAAG.
 - Start vanzelf zonder telefoon of werkende wifi, tenzij de fysieke pauzeknop is ingedrukt
 - De vier actuatoren starten gespreid. De ESP32 bewaart de ingestelde startvertragingen en slagduren bij stroomuitval
 - **Bediening met de telefoon via wifi**: per actuator aan/uit, startvertraging en slagduur, "Alles aan" en een softwarestop
-- **Web OTA** (Over-The-Air): nieuwe firmware installeren via dezelfde webpagina, met een tijdelijke code op het OLED-scherm
-- OLED-scherm (SSD1306, 128x64):
-  - gele band: aantal cycli per actuator (`12/12/3/3`) en het aantal verbonden telefoons (`WiFi 1`)
-  - blauwe deel: per actuator een regel met OMHOOG / OMLAAG / PAUZE / UIT, een pijltje, de resterende seconden en een dunne voortgangsbalk
+- **Web OTA** (Over-The-Air): na NOODSTOP via dezelfde webpagina firmware installeren zonder extra code
 - Alle relais zijn eerst uit. Na een korte schakelpauze van 200 ms en de ingestelde vertraging start elke actuator
 
 ## Fysieke pauzeknop (optioneel)
@@ -28,7 +25,7 @@ ESP32 GPIO 23  -------- NO   [ drukknop ]   COM -------- ESP32 GND
 ```
 
 - Niets anders aansluiten op dit contact: **geen 5 V of 12 V**. De interne pull-up van de ESP32 houdt de ingang hoog als de knop los is of ontbreekt.
-- **Ingedrukt:** GPIO 23 wordt laag. Alle acht relais gaan uit zonder de slag af te maken. Ook bij inschakelen met de knop ingedrukt blijft alles stil. Het scherm toont `KNOP: PAUZE`. De website kan de knop niet overbruggen.
+- **Ingedrukt:** GPIO 23 wordt laag. Alle acht relais gaan uit zonder de slag af te maken. Ook bij inschakelen met de knop ingedrukt blijft alles stil. De website toont de pauze en kan de knop niet overbruggen.
 - **Losgelaten:** na 50 ms stabiel los starten alleen de ingeschakelde actuatoren automatisch opnieuw met hun eigen vertraging, eerst OMLAAG. Een softwarestop via de telefoon blijft gelden tot je weer aanzet of de ESP32 opnieuw opstart.
 - Houd de twee draden bij elkaar, liefst getwist en weg van de motorkabels. Bij een lange kabel kan een extra weerstand van 4,7 kΩ tussen GPIO 23 en **3,3 V** bij de ESP32 helpen tegen storingen.
 
@@ -59,7 +56,7 @@ Heb je eerder tijden opgeslagen voor twee korte en twee lange actuatoren? Die bl
 De ESP32 maakt zijn eigen wifi-netwerk. Er is geen internet of router nodig, dus het werkt ook gewoon op straat.
 
 1. Zet de wagen aan.
-2. Verbind je telefoon met het wifi-netwerk **Gabbepappers-Wagen** (wachtwoord: `gabbepap`).
+2. Verbind je telefoon met **Sloebers-Wagen**. Het wachtwoord staat lokaal in `actuator_cycle/sloebers_wifi.h`.
 3. Open in de browser **http://192.168.4.1**.
 
 Op de pagina zie je per actuator de stand, een voortgangsbalk en het aantal cycli, en kun je:
@@ -75,13 +72,13 @@ Goed om te weten:
 - Je telefoon kan melden dat het netwerk "geen internet" heeft. Kies dan om toch verbonden te blijven.
 - Het bereik is ongeveer 10-30 m, minder door mensen en metaal heen.
 - Valt de telefoon weg, dan gaat de wagen gewoon door met wat hij aan het doen was.
-- **Verander het wachtwoord** in `WIFI_WACHTWOORD` voor de optocht. Deze repository is openbaar, dus iedereen kan het standaardwachtwoord lezen.
+- **Houd het wifi-wachtwoord privé.** Iedereen op dit netwerk kan de wagen bedienen en na NOODSTOP de firmware vervangen.
 
 ## Hardware
 
 | Onderdeel | Opmerkingen |
 |-----------|-------------|
-| ESP32 met ingebouwd 0,96" OLED (Ideaspark) | SDA = GPIO 21, SCL = GPIO 22, adres 0x3C |
+| ESP32 zonder scherm | ESP32 Dev Module met de onderstaande GPIO-pinnen |
 | Optionele pauzeknop | Normaal open contact tussen GPIO 23 en GND |
 | 3x VEVOR OK648 150 mm | 150-1, 150-2 en 150-3, 12 V DC |
 | 1x VEVOR OK648 300 mm | 300-1, 12 V DC |
@@ -104,7 +101,7 @@ Goed om te weten:
 
 Alle acht de relais: **NO** naar 12 V +, **NC** naar 12 V -, triggerjumper op **L**.
 
-GPIO 32/33 en 25/26 zijn dezelfde pinnen als in de versie met twee groepen. GPIO 0, 2, 5, 12 en 15 (opstartpinnen), 6-11 (flash), 14 (geeft pulsen bij het opstarten), 21/22 (OLED) en 34-39 (alleen ingang) worden bewust niet gebruikt.
+GPIO 32/33 en 25/26 zijn dezelfde pinnen als in de versie met twee groepen. GPIO 0, 2, 5, 12 en 15 (opstartpinnen), 6-11 (flash), 14 (geeft pulsen bij het opstarten), 21/22 en 34-39 (alleen ingang) worden bewust niet gebruikt.
 
 ## Aansluiten
 
@@ -151,7 +148,7 @@ De relaismodules hebben een H/L-jumper. Op **H** schakelde het 3,3 V-signaal van
 ## Software
 
 1. Installeer het ESP32-boardpakket (Espressif, versie 3.3.12) in de Arduino IDE.
-2. Installeer de bibliotheken **Adafruit SSD1306** en **Adafruit GFX Library**.
+2. Maak bij een nieuwe checkout `actuator_cycle/sloebers_wifi.h` aan met de regel `const char* WIFI_WACHTWOORD = "<eigen wachtwoord>";`. Vervang de tekst tussen de aanhalingstekens door een uniek, sterk wachtwoord (8–63 tekens). Dit lokale bestand staat niet in Git.
 3. Open `actuator_cycle/actuator_cycle.ino` (met `page.h` en `logo.h` in dezelfde map), kies je ESP32-board en poort, en upload.
 
 ### Firmware bijwerken via wifi (Web OTA)
@@ -162,13 +159,13 @@ De relaismodules hebben een H/L-jumper. Op **H** schakelde het 3,3 V-signaal van
 
 1. Kies in de Arduino IDE hetzelfde board en dezelfde partitie-indeling. Gebruik **Sketch > Export Compiled Binary**. Neem uitsluitend `actuator_cycle.ino.bin` uit de buildmap, niet `merged`, `bootloader` of `partitions`. Gebruik alleen zelfgebouwde firmware voor deze wagen. Een Git-push installeert niets op de ESP32.
 2. **Koppel de motorvoeding los**, maar houd de ESP32 stabiel gevoed. Na een geslaagde update start hij vanzelf opnieuw en begint de beweging weer, tenzij de fysieke pauzeknop ingedrukt is.
-3. Verbind met de wifi van de wagen en open **http://192.168.4.1**. Tik op **NOODSTOP**. Alle acht relais gaan uit. Op het OLED-scherm verschijnt `OTA:` met acht cijfers. De code geldt twee minuten voor één uploadpoging. Opnieuw een actuator aanzetten maakt de code ongeldig. De fysieke pauzeknop alleen geeft geen code.
-4. Open onderaan **Firmware bijwerken via wifi**, kies het bestand, vul de code in en tik op **Bijwerken en herstarten**. Blijf verbonden en onderbreek de voeding niet. Tijdens het schrijven kan de webpagina geen andere opdrachten verwerken.
+3. Verbind met **Sloebers-Wagen** en open **http://192.168.4.1**. Tik op **NOODSTOP**. Alle acht relais gaan uit. Je hebt nu twee minuten om één upload te starten. Opnieuw een actuator aanzetten sluit het uploadvenster. De fysieke pauzeknop alleen is niet voldoende.
+4. Open onderaan **Firmware bijwerken via wifi**, kies het bestand van de `sloebers`-branch en tik op **Bijwerken en herstarten**. Blijf verbonden en onderbreek de voeding niet. Tijdens het schrijven kan de webpagina geen andere opdrachten verwerken.
 5. Na succes: verbind opnieuw met de wifi en vernieuw de pagina. Controleer de instellingen en de relais met de motorvoeding nog los. Zet alles spanningsloos voordat je de motorvoeding weer aansluit.
 
 Bij een geweigerde of afgebroken upload start de ESP32 niet op commando opnieuw. Druk voor een nieuwe poging weer op **NOODSTOP**. Bij verbindingsverlies kan de bevestiging ontbreken: controleer eerst de ESP32. Houd een USB-kabel beschikbaar voor herstel.
 
-De code staat niet in de repository. De webpagina gebruikt HTTP zonder versleuteling en controleert geen digitale handtekening van de maker. Werk alleen bij op een vertrouwd, afgeschermd wifinetwerk en vervang het openbare standaardwachtwoord.
+De upload vraagt geen extra toegangscode. De webpagina gebruikt HTTP zonder versleuteling en controleert geen digitale handtekening van de maker. Werk alleen bij op een vertrouwd, afgeschermd wifinetwerk. Deel de firmware niet openbaar: deze bevat het wifi-wachtwoord.
 
 ### Instellingen
 
@@ -176,10 +173,10 @@ Bovenaan de sketch:
 
 | Instelling | Betekenis |
 |------------|-----------|
-| `WIFI_NAAM`, `WIFI_WACHTWOORD` | naam en wachtwoord (minstens 8 tekens) van het wifi-netwerk |
+| `WIFI_NAAM`, `WIFI_WACHTWOORD` | netwerknaam in de sketch, wachtwoord in `sloebers_wifi.h` |
 | `PAUSE_PIN` | GPIO 23, interne pull-up, laag bij indrukken |
 
-Elke actuator is één regel in de tabel `groups[]` (maximaal 4, want meer past niet op het OLED-scherm):
+Elke actuator is één regel in de tabel `groups[]`:
 
 ```cpp
 // naam    omhoog omlaag beweging pauze startvertraging
@@ -191,7 +188,7 @@ Elke actuator is één regel in de tabel `groups[]` (maximaal 4, want meer past 
 
 | Veld | Betekenis |
 |------|-----------|
-| naam | maximaal 6 tekens, anders past de regel niet op het OLED-scherm |
+| naam | aanduiding op de webpagina |
 | omhoog, omlaag | pinnen naar de relais |
 | beweging | standaardduur per slag in ms; de opgeslagen slagduur uit de webpagina heeft voorrang |
 | pauze | pauze na elke beweging in ms (minstens 200) |
